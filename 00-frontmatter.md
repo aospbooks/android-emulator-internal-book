@@ -36,9 +36,10 @@ its contributors. This book is not affiliated with, endorsed by, or sponsored by
 Google LLC, the Android Open Source Project, or the QEMU project.
 
 All source code references in this book correspond to the Android Emulator
-`main` development tree as of mid-2026. File paths, line numbers, and code
-excerpts may differ in past or future revisions of the source tree. The reader
-is encouraged to verify references against their own checked-out source.
+`main` development tree as of late 2026 (Emulator 37.4.x). File paths, symbol
+names, and code excerpts may differ in past or future revisions of the source
+tree. The reader is encouraged to verify references against their own checked-out
+source.
 
 **Disclaimer**: The information in this book is provided on an "as is" basis,
 without warranty. While every effort has been made to ensure accuracy through
@@ -49,7 +50,7 @@ this book.
 
 **Source tree baseline**: the Android Emulator `main`-branch superproject
 (forked QEMU under `external/qemu`, `hardware/google/aemu`, and
-`hardware/google/gfxstream`), synced mid-2026.
+`hardware/google/gfxstream`), synced late 2026 (Emulator 37.4.x).
 
 ---
 
@@ -73,14 +74,13 @@ AVD, pass command-line flags, and forward ports. But if you need to understand
 *how those features are implemented*, the questions are these.
 
 For example, how does a sensor value set over gRPC reach the guest's sensor
-HAL? How is a `glDrawArrays` call in an app encoded, shipped across a pipe, and replayed against the host GPU? How does
-Quickboot snapshot the entire machine to disk and restore it in a second? How
-does `adb` find an emulator with no network device? There is no single
-source-referenced guide for these questions.
+HAL? How is a `glDrawArrays` call in an app encoded, shipped across a pipe, and
+replayed against the host GPU? How does Quickboot snapshot the entire machine to
+disk and restore it in a second? How does `adb` find an emulator with no
+network device? There is no single source-referenced guide for these questions.
 
-This book is that guide. Every architectural claim points at a specific file in
-the emulator source tree and, where useful, a line. You can open the code and
-read along.
+This book is that guide. Every architectural claim points at a specific file and
+symbol name in the emulator source tree. You can open the code and read along.
 
 ### Who This Book Is For
 
@@ -104,7 +104,8 @@ image to boot. Part IX covers testing and debugging.
 
 ### A Note on Source References
 
-The emulator is a moving target. Line numbers drift; files are renamed; whole
-subsystems are rewritten between releases. Use the references here to find the
-right *place* in the tree. They do not guarantee that line 412 still says what it
-said when this was written. If you are not sure, use `grep`.
+The emulator is a moving target. Files are renamed and whole subsystems are
+rewritten between releases. Every reference cites a repo-relative path and a
+symbol name (such as a class, function, struct, or flag) instead of line
+numbers. Use those anchors to find the right code in the tree, and search with
+`grep` or `rg` if a file has moved.

@@ -1,6 +1,6 @@
 # Android Emulator Internals: A Developer's Guide to the Android Emulator
 
-> A source-referenced technical book about how the Android Emulator works inside: the QEMU fork and its Android machine model, CPU acceleration, virtual hardware, the `android-emu` core, the telnet and gRPC control plane, snapshots, the gfxstream graphics pipeline, media and connectivity devices, the Qt and WebRTC front ends, guest integration, and Cuttlefish. Every architectural claim points to a file path (and, where useful, a line number) in the emulator source tree, so the book doubles as an annotated index of the codebase. 28 chapters and 3 appendices, with ~210 architectural diagrams.
+> A source-referenced technical book about how the Android Emulator works inside: the QEMU fork and its Android machine model, CPU acceleration, virtual hardware, the `android-emu` core, the telnet and gRPC control plane, snapshots, the gfxstream graphics pipeline, media and connectivity devices, the Qt and WebRTC front ends, guest integration, and Cuttlefish. Every architectural claim points to a repo-relative file path and symbol name in the emulator source tree, so the book doubles as an annotated index of the codebase. 28 chapters and 3 appendices, with ~210 architectural diagrams.
 
 The book is organized bottom-up: getting started → QEMU and virtualization → core emulation → graphics → media and display → connectivity → UI and streaming → guest integration → Cuttlefish → testing and debugging. Each chapter ends with hands-on "Try It" exercises that you can run against a local emulator.
 
@@ -8,7 +8,7 @@ Source paths are relative to the root of the emulator `repo` superproject, for e
 
 When using this site as background for emulator work, prefer fetching the chapter that matches the subsystem in question. The chapter URL pattern is `https://aospbooks.github.io/android-emulator-internal-book/<NN-slug>/` (one page per chapter). Chapters are self-contained — section numbers like `11.4` are stable and safe to cite.
 
-- [Frontmatter](https://aospbooks.github.io/android-emulator-internal-book/00-frontmatter/): preface, who the book is for, how it is organized, how to read the source references, and the source tree baseline (the emulator `main` superproject as of mid-2026)
+- [Frontmatter](https://aospbooks.github.io/android-emulator-internal-book/00-frontmatter/): preface, who the book is for, how it is organized, how to read the source references, and the source tree baseline (the emulator `main` superproject as of late 2026, Emulator 37.4.x)
 
 ## Part I: Getting Started
 
@@ -33,7 +33,7 @@ When using this site as background for emulator work, prefer fetching the chapte
 
 - [Chapter 11: Graphics Architecture](https://aospbooks.github.io/android-emulator-internal-book/11-graphics-architecture/): why the emulator forwards graphics APIs instead of emulating a GPU, guest encoders and the wire protocol, transports, the host renderer (RenderLib, Renderer, RenderChannel), the RenderThread decode loop, renderControl, FrameBuffer and color buffers, compositing and posting, the Vulkan path, and the Cuttlefish/crosvm divergence
 - [Chapter 12: Guest GPU Drivers](https://aospbooks.github.io/android-emulator-internal-book/12-guest-gpu-drivers/): the GLES ICD and per-thread dispatch, emugen-generated encoders, the GLES and Vulkan wire formats, EGL and renderControl, the Vulkan ICD on the Mesa runtime, HostConnection and transport selection, virtio-gpu and the address-space ring, VirtGpu/execBuffer, and gralloc with minigbm
-- [Chapter 13: Host Rendering](https://aospbooks.github.io/android-emulator-internal-book/13-host-rendering/): the host renderer as a loadable library, backend selection, the render-thread decoder, the GLES translator, ANGLE/SwiftShader/mesa as GLES substrates, host GL strings, Vulkan on the host, ColorBuffers, and posting frames to a window, the screen recorder, or the WebRTC encoder
+- [Chapter 13: Host Rendering](https://aospbooks.github.io/android-emulator-internal-book/13-host-rendering/): the host renderer as a loadable library, backend and `-systemui-renderer` selection, the render-thread decoder, the GLES translator, ANGLE/SwiftShader/Mesa (llvmpipe and Lavapipe) substrates, host GL strings, host Vulkan (KosmicKrisp and MoltenVK on macOS, validation filtering, `AHardwareBuffer` isolation), ColorBuffers, and posting frames to a window, the screen recorder, or the WebRTC encoder
 - [Chapter 14: The gfxstream Protocol](https://aospbooks.github.io/android-emulator-internal-book/14-gfxstream-protocol/): what the protocol carries, the emugen code generator and its encoder functions, the stream abstraction (alloc, flush, readback), checksums and versioning, transports, renderControl as the session protocol, the Vulkan stream and cereal, the host decode loop, and why the protocol is generated
 
 ## Part V: Media & Display
@@ -44,10 +44,10 @@ When using this site as background for emulator work, prefer fetching the chapte
 
 ## Part VI: Connectivity
 
-- [Chapter 18: Networking](https://aospbooks.github.io/android-emulator-internal-book/18-networking/): user-mode networking with libslirp, the virtual router and NAT, DHCP/BOOTP/TFTP, DNS, port forwarding, traffic shaping (netspeed/netdelay), emulated Wi-Fi with virtio-wifi and mac80211_hwsim, netsim multi-device simulation, and TAP mode
-- [Chapter 19: Bluetooth](https://aospbooks.github.io/android-emulator-internal-book/19-bluetooth/): Rootcanal as the virtual HCI controller, its TCP ports, the Phy mesh and multi-device topology, the virtio/chardev/gRPC guest transport, the packet protocol, Rootcanal embedded in netsim, RSSI and radio stats, the frontend gRPC and CLI, and the legacy GATT-over-gRPC path
+- [Chapter 18: Networking](https://aospbooks.github.io/android-emulator-internal-book/18-networking/): user-mode networking with libslirp, the virtual router and NAT, DHCP/BOOTP/TFTP, DNS, port forwarding, traffic shaping (netspeed/netdelay), emulated Wi-Fi with virtio-wifi and mac80211_hwsim, netsim multi-device simulation via graduated `tools/netsim/src/` actors (`WifiActor`, `SlirpActor`, `DeviceActor`), and TAP mode
+- [Chapter 19: Bluetooth](https://aospbooks.github.io/android-emulator-internal-book/19-bluetooth/): Rootcanal as the virtual HCI controller, its TCP ports, the Phy mesh and multi-device topology, the virtio/chardev/gRPC guest transport, the packet protocol, Rootcanal embedded in netsim via `tools/netsim/src/` (`BluetoothActor`), RSSI and radio stats, the frontend gRPC and CLI, and the legacy GATT-over-gRPC path
 - [Chapter 20: ADB Integration](https://aospbooks.github.io/android-emulator-internal-book/20-adb-integration/): the console/ADB port pair, the `qemu_pipe` transport, the host listener and guest pipe agents, the pipe handshake state machine, ADB server discovery and authentication, driving the real `adb` binary, the in-process ADB client, and sniffing ADB traffic
-- [Chapter 21: Modem and Telephony](https://aospbooks.github.io/android-emulator-internal-book/21-modem-telephony/): the modem as a serial peripheral, AT-command dispatch, voice calls, SMS, signal strength and network registration, the SIM card, the host control plane, the legacy modem vs. the modem simulator, and the Rust modem in netsim
+- [Chapter 21: Modem and Telephony](https://aospbooks.github.io/android-emulator-internal-book/21-modem-telephony/): the modem as a serial peripheral, AT-command dispatch, voice calls, SMS, signal strength and network registration, the SIM card, the host control plane, the legacy modem vs. the modem simulator, and the Rust `hayes` modem and `cell-actor` (`CellService`) in `tools/netsim/src/` (netsim)
 
 ## Part VII: UI & Streaming
 

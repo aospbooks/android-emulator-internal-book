@@ -2,17 +2,24 @@
 
 **A Developer's Guide to the Android Emulator**
 
-A technical book covering the Android Emulator from the host process down to the
-guest kernel — the QEMU fork, CPU acceleration, the `android-emu` core, the
-gfxstream graphics pipeline, networking, snapshots, the gRPC control plane, and
-the Qt/WebRTC user interfaces — with claims referencing real source paths in the
-emulator tree.
+A technical book covering the Android Emulator (`main` superproject as of late
+2026, Emulator 37.4.x) from the host process down to the guest kernel — the QEMU
+fork, CPU acceleration, the `android-emu` core, the gfxstream graphics pipeline,
+networking, snapshots, the gRPC control plane, and the Qt/WebRTC user interfaces
+— with claims referencing real repo-relative source paths and symbol names in
+the emulator tree.
 
 **Read online:** <https://aospbooks.github.io/android-emulator-internal-book/>
 
-**Using AI?** No plugin or skill pack is needed. Give your coding agent the short prompt in [Using the Book with AI Agents](#using-the-book-with-ai-agents); it reads [`llms.txt`](https://aospbooks.github.io/android-emulator-internal-book/llms.txt) and fetches only the chapters it needs.
+**Using AI?** No plugin or skill pack is needed. Give your coding agent the short
+prompt in [Using the Book with AI Agents](#using-the-book-with-ai-agents); it
+reads [`llms.txt`](https://aospbooks.github.io/android-emulator-internal-book/llms.txt)
+and fetches only the chapters it needs.
 
-> If you spot errors, missing details, or have suggestions, please [open an issue](https://github.com/aospbooks/android-emulator-internal-book/issues) or submit a pull request — feedback from emulator developers and enthusiasts is very welcome.
+> If you spot errors, missing details, or have suggestions, please
+> [open an issue](https://github.com/aospbooks/android-emulator-internal-book/issues)
+> or submit a pull request — feedback from emulator developers and enthusiasts
+> is very welcome.
 
 <!-- --8<-- [start:coverage] -->
 ## What This Book Covers
@@ -102,7 +109,8 @@ the *.md files when you need every mention of a class, file, or option.
 
 - **Found an error?** Open an issue describing the chapter, section, and what's wrong.
 - **Have a suggestion?** Pull requests are welcome — even small fixes like typos or broken source paths.
-- **Know a subsystem deeply?** We especially value feedback from engineers who work on specific emulator components.
+- **Know a subsystem deeply?** We especially value feedback from engineers who work on specific emulator
+  components.
 
 ## Quick Start
 
@@ -134,7 +142,7 @@ properdocs serve                   # http://127.0.0.1:8000
 properdocs build                   # output in site/
 ```
 
-Open **http://localhost:8001** — chapters in the sidebar, Mermaid renders live, hot-reload on edits.
+Open **<http://localhost:8001>** — chapters in the sidebar, Mermaid renders live, hot-reload on edits.
 
 ## GitHub Actions
 

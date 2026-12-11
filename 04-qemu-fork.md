@@ -1,28 +1,48 @@
 # Chapter 4: The QEMU Fork
 
-The Android Emulator does not run stock QEMU. It runs a fork of QEMU 2.12 that has been bent in two directions at once. Downward, into the virtual hardware, Android-specific "goldfish" devices are soldered onto otherwise-ordinary QEMU machine boards. Upward, into a large body of host-side C++ code called `android-emu`, which knows nothing about QEMU and everything about batteries, sensors, snapshots, and gRPC. Between those two worlds sits a third body of code, `android-qemu2-glue`. Its entire job is to make the QEMU half and the `android-emu` half believe they were written for each other.
+The Android Emulator does not run stock QEMU. It runs a fork of QEMU 2.12 that has been bent in two directions
+at once. Downward, into the virtual hardware, Android-specific "goldfish" devices are soldered onto
+otherwise-ordinary QEMU machine boards. Upward, into a large body of host-side C++ code called `android-emu`,
+which knows nothing about QEMU and everything about batteries, sensors, snapshots, and gRPC. Between those two
+worlds sits a third body of code, `android-qemu2-glue`. Its entire job is to make the QEMU half and the
+`android-emu` half believe they were written for each other.
 
-This chapter is about that seam. We look at how the emulator's QEMU differs from upstream. We look at how the `ranchu` machine and the legacy `goldfish` platform are assembled. We look at how the device tree is built and handed to the guest kernel. We look at how the glue layer installs Android virtual devices. We also look at the "agents" that the rest of the emulator uses to poke at them.
+This chapter is about that seam. We look at how the emulator's QEMU differs from upstream. We look at how the
+`ranchu` machine and the legacy `goldfish` platform are assembled. We look at how the device tree is built and
+handed to the guest kernel. We look at how the glue layer installs Android virtual devices. We also look at
+the "agents" that the rest of the emulator uses to poke at them.
 
-The recurring pattern is two vtables pointed at each other. The device exposes service ops to the host, the host exposes hardware ops to the device, and a single setup function snaps them together.
+The recurring pattern is two vtables pointed at each other. The device exposes service ops to the host, the
+host exposes hardware ops to the device, and a single setup function snaps them together.
 
 ---
 
 ## 4.1 What "Fork" Means Here
 
-The tree under `external/qemu` is a complete QEMU checkout, but a heavily modified one. The version it is based on is recorded in two places. `external/qemu/QEMU_VERSION` contains the single line `2.12.0`, and the metrics reporter ships that same string to the backend using QEMU's own `QEMU_VERSION` macro (see `android-qemu2-glue/main.cpp:1846`). QEMU 2.12 is the upstream release this fork descends from; the emulator has carried that base forward rather than chasing every upstream release.
+The tree under `external/qemu` is a complete QEMU checkout, but a heavily modified one. The version it is
+based on is recorded in two places. `external/qemu/QEMU_VERSION` contains the single line `2.12.0`, and the
+metrics reporter ships that same string to the backend using QEMU's own `QEMU_VERSION` macro (see
+`android-qemu2-glue/main.cpp`). QEMU 2.12 is the upstream release this fork descends from; the emulator has
+carried that base forward rather than chasing every upstream release.
 
 The fork is not a thin patch set. Three categories of change distinguish it from upstream.
 
 1. New virtual devices that do not exist upstream, living under `external/qemu/hw/` with `goldfish_` prefixes.
-2. New machine boards, `ranchu` for ARM and MIPS, that assemble those devices, plus `CONFIG_ANDROID`-guarded additions to the standard x86 PC board.
-3. Two entirely new top-level source trees, `external/qemu/android/` (the host-side `android-emu` code) and `external/qemu/android-qemu2-glue/` (the bridge), neither of which appears in upstream QEMU at all.
+2. New machine boards, `ranchu` for ARM and MIPS, that assemble those devices, plus `CONFIG_ANDROID`-guarded
+   additions to the standard x86 PC board.
+3. Two entirely new top-level source trees, `external/qemu/android/` (the host-side `android-emu` code) and
+   `external/qemu/android-qemu2-glue/` (the bridge), neither of which appears in upstream QEMU at all.
 
-The legal posture follows from the base. QEMU is GPLv2. The goldfish device files carry GPLv2 headers ("licensed under the terms of the GNU General Public License version 2"). The newer glue and `android-emu` files are mostly Apache 2.0. You can see both licenses side by side: `external/qemu/android-qemu2-glue/dtb.cpp` is GPLv2, `external/qemu/android-qemu2-glue/qemu-console-factory.cpp` is Apache 2.0.
+The legal posture follows from the base. QEMU is GPLv2. The goldfish device files carry GPLv2 headers
+("licensed under the terms of the GNU General Public License version 2"). The newer glue and `android-emu`
+files are mostly Apache 2.0. You can see both licenses side by side:
+`external/qemu/android-qemu2-glue/dtb.cpp` is GPLv2,
+`external/qemu/android-qemu2-glue/qemu-console-factory.cpp` is Apache 2.0.
 
 ### 4.1.1 Why a Fork at All
 
-A stock QEMU machine boots a generic Linux distribution. Android is not a generic Linux distribution. It expects:
+A stock QEMU machine boots a generic Linux distribution. Android is not a generic Linux distribution. It
+expects:
 
 - a framebuffer it can mmap;
 - a fast zero-copy channel to a host GPU and host services;
@@ -30,7 +50,9 @@ A stock QEMU machine boots a generic Linux distribution. Android is not a generi
 - an input device that speaks the Linux evdev protocol;
 - a clean way for the host UI to inject sensor readings and telephony events.
 
-None of that is expressible as QEMU command-line options. It requires custom devices in the VM and custom code on the host. The two have to share data structures. A fork is the path of least resistance, and the emulator took that path.
+None of that is expressible as QEMU command-line options. It requires custom devices in the VM and custom code
+on the host. The two have to share data structures. A fork is the path of least resistance, and the emulator
+took that path.
 
 ### 4.1.2 The Three Layers
 
@@ -57,15 +79,20 @@ graph TD
     BD --> GF
 ```
 
-The arrows point in the direction of dependency at setup time. The glue reaches down into QEMU devices and up into `android-emu` services, and binds them. At runtime, data flows both ways.
+The arrows point in the direction of dependency at setup time. The glue reaches down into QEMU devices and up
+into `android-emu` services, and binds them. At runtime, data flows both ways.
 
 ---
 
 ## 4.2 The Goldfish Platform
 
-"Goldfish" is the name of the original ARM virtual board used by the very first Android emulator. The name stuck to the family of Android-specific MMIO devices that board introduced. Those devices outlived the board. Today they are mixed into modern machines, but they still carry the goldfish name and the goldfish register conventions.
+"Goldfish" is the name of the original ARM virtual board used by the very first Android emulator. The name
+stuck to the family of Android-specific MMIO devices that board introduced. Those devices outlived the board.
+Today they are mixed into modern machines, but they still carry the goldfish name and the goldfish register
+conventions.
 
-The device sources live under `external/qemu/hw/`, scattered across the subsystem directories where a device of that kind would normally go.
+The device sources live under `external/qemu/hw/`, scattered across the subsystem directories where a device
+of that kind would normally go.
 
 | Device | File | Role |
 |--------|------|------|
@@ -78,13 +105,23 @@ The device sources live under `external/qemu/hw/`, scattered across the subsyste
 | `goldfish_rtc` | `hw/timer/goldfish_timer.c` | Real-time clock |
 | `goldfish_rotary` | `hw/input/goldfish_rotary.c` | Rotary encoder (wearables) |
 
-Each is a standard QEMU `SysBusDevice` registered with a `TypeInfo` and a string type name. `goldfish_pipe`, for instance, declares `#define TYPE_GOLDFISH_PIPE "goldfish_pipe"` and registers itself with `type_init(goldfish_pipe_register)` (see `hw/misc/goldfish_pipe.c:144` and the `goldfish_pipe_info` TypeInfo near line 1910). They are ordinary QEMU device types. A machine board can therefore instantiate them with the usual `sysbus_create_simple(name, base, irq)` call, exactly as it would create an upstream device.
+Each is a standard QEMU `SysBusDevice` registered with a `TypeInfo` and a string type name. `goldfish_pipe`,
+for instance, declares `#define TYPE_GOLDFISH_PIPE "goldfish_pipe"` and registers itself with
+`type_init(goldfish_pipe_register)` (see `goldfish_pipe_register` and `goldfish_pipe_info` in
+`hw/misc/goldfish_pipe.c`). They are ordinary QEMU device types. A machine board can therefore instantiate
+them with the usual `sysbus_create_simple(name, base, irq)` call, exactly as it would create an upstream
+device.
 
 ### 4.2.1 Goldfish on x86: the PC Board
 
-On x86 and x86-64 the emulator does not use a custom board at all. It uses QEMU's standard i440FX PC board (`pc-i440fx-2.12`, aliased `pc`, marked `is_default` in `hw/i386/pc_piix.c:499`) and bolts the goldfish devices on inside a `#if defined(CONFIG_ANDROID)` block. The interesting consequence is that on x86 the Android devices are wired at fixed physical addresses and fixed IRQ lines, with no device tree involved.
+On x86 and x86-64 the emulator does not use a custom board at all. It uses QEMU's standard i440FX PC board
+(`pc-i440fx-2.12`, aliased `pc`, marked `is_default` in `hw/i386/pc_piix.c`) and bolts the goldfish devices on
+inside a `#if defined(CONFIG_ANDROID)` block. The interesting consequence is that on x86 the Android devices
+are wired at fixed physical addresses and fixed IRQ lines, with no device tree involved.
 
-Those fixed addresses live in a header shared between C and ACPI ASL, `external/qemu/include/hw/acpi/goldfish_defs.h`. For x86 the I/O memory is parked at `0xff001000` and above, and the interrupt lines run from 16 to 23 (battery=16 ... rotary=23).
+Those fixed addresses live in a header shared between C and ACPI ASL,
+`external/qemu/include/hw/acpi/goldfish_defs.h`. For x86 the I/O memory is parked at `0xff001000` and above,
+and the interrupt lines run from 16 to 23 (battery=16 ... rotary=23).
 
 ```c
 // Source: include/hw/acpi/goldfish_defs.h
@@ -116,13 +153,19 @@ The PC board reads those constants and creates each device:
 #endif  // CONFIG_ANDROID
 ```
 
-The guest still has to find these devices. On x86 that is done with ACPI. `hw/i386/acpi-build.c` emits AML for each goldfish device (`build_goldfish_device_aml`, around line 1038). It also emits an `android,firmware` / `android,fstab` description (`build_android_dt_aml`, around line 1072). Both use the same `goldfish_defs.h` constants, so the addresses in the device, the ACPI tables, and the kernel all agree.
+The guest still has to find these devices. On x86 that is done with ACPI. `hw/i386/acpi-build.c` emits AML for
+each goldfish device (`build_goldfish_device_aml`). It also emits an `android,firmware` / `android,fstab`
+description (`build_android_dt_aml`). Both use the same `goldfish_defs.h` constants, so the addresses in the
+device, the ACPI tables, and the kernel all agree.
 
-One quirk is worth noting. The x86 board swaps the sync and events IRQ lines when it does *not* run in `android_qemu_mode()` (the Fuchsia path). The reason is that goldfish_sync's IRQ 21 collides with legacy-IRQ PCI devices there. The conditional is right there at `hw/i386/pc_piix.c:269`.
+One quirk is worth noting. The x86 board swaps the sync and events IRQ lines when it does *not* run in
+`android_qemu_mode()` (the Fuchsia path). The reason is that goldfish_sync's IRQ 21 collides with legacy-IRQ
+PCI devices there. The conditional lives in `hw/i386/pc_piix.c`.
 
 ### 4.2.2 ACPI vs. Device Tree
 
-x86 and ARM differ in how the guest discovers the devices. The split is fundamental to understanding the two code paths.
+x86 and ARM differ in how the guest discovers the devices. The split is fundamental to understanding the two
+code paths.
 
 ```mermaid
 graph TD
@@ -140,15 +183,23 @@ graph TD
     end
 ```
 
-Both paths end the same way. The guest kernel discovers the same goldfish device types at known addresses. The paths only disagree about the discovery mechanism. The rest of this chapter follows the ARM/`ranchu` path, because the device tree is more legible than ACPI AML. Then it returns to where the two paths converge in the glue.
+Both paths end the same way. The guest kernel discovers the same goldfish device types at known addresses. The
+paths only disagree about the discovery mechanism. The rest of this chapter follows the ARM/`ranchu` path,
+because the device tree is more legible than ACPI AML. Then it returns to where the two paths converge in the
+glue.
 
 ---
 
 ## 4.3 The Ranchu Machine
 
-`ranchu` is the Android-specific 64-bit ARM board, defined in `external/qemu/hw/arm/ranchu.c`. Its top comment states the design directly. The comment calls it "a virtual board for use as part of the Android emulator." The board has "a mixture of virtio devices and some Android-specific devices inherited from the 32 bit 'goldfish' board." It "only support[s] 64-bit ARM CPUs." A second `ranchu` variant for MIPS lives in `hw/mips/mips_ranchu.c`.
+`ranchu` is the Android-specific 64-bit ARM board, defined in `external/qemu/hw/arm/ranchu.c`. Its top comment
+states the design directly. The comment calls it "a virtual board for use as part of the Android emulator."
+The board has "a mixture of virtio devices and some Android-specific devices inherited from the 32 bit
+'goldfish' board." It "only support[s] 64-bit ARM CPUs." A second `ranchu` variant for MIPS lives in
+`hw/mips/mips_ranchu.c`.
 
-The board is registered with QEMU's machine framework using the `DEFINE_MACHINE` macro, and it sets itself as the default machine so that `-machine type=ranchu` is implied:
+The board is registered with QEMU's machine framework using the `DEFINE_MACHINE` macro, and it sets itself as
+the default machine so that `-machine type=ranchu` is implied:
 
 ```c
 // Source: hw/arm/ranchu.c
@@ -165,7 +216,9 @@ DEFINE_MACHINE("ranchu", ranchu_machine_init)
 
 ### 4.3.1 The Memory Map
 
-`ranchu` lays out guest physical address space with a static `MemMapEntry` table indexed by an enum. The layout reserves the first 128 MB for a boot ROM. It puts device I/O in the 128 MB to 256 MB window. It reserves 256 MB to 1 GB for possible future PCI. RAM starts at 1 GB.
+`ranchu` lays out guest physical address space with a static `MemMapEntry` table indexed by an enum. The
+layout reserves the first 128 MB for a boot ROM. It puts device I/O in the 128 MB to 256 MB window. It
+reserves 256 MB to 1 GB for possible future PCI. RAM starts at 1 GB.
 
 ```c
 // Source: hw/arm/ranchu.c
@@ -186,11 +239,14 @@ static const MemMapEntry memmap[] = {
 };
 ```
 
-A parallel `irqmap[]` table assigns SPI interrupt numbers. UART is IRQ 1, the framebuffer 2, battery 3, audio 4, evdev 5, pipe 6, and sync 7. The 32 virtio-mmio transports start at IRQ 16. The board models at most 30 GB of RAM. `ranchu_init` aborts with "cannot model more than 30GB RAM" if asked for more (`hw/arm/ranchu.c:511`).
+A parallel `irqmap[]` table assigns SPI interrupt numbers. UART is IRQ 1, the framebuffer 2, battery 3, audio
+4, evdev 5, pipe 6, and sync 7. The 32 virtio-mmio transports start at IRQ 16. The board models at most 30 GB
+of RAM. `ranchu_init` aborts with "cannot model more than 30GB RAM" if asked for more (`hw/arm/ranchu.c`).
 
 ### 4.3.2 Board Assembly
 
-`ranchu_init` is the `MachineClass::init` callback, run once when the VM is created. It builds the machine in a fixed order.
+`ranchu_init` is the `MachineClass::init` callback, run once when the VM is created. It builds the machine in
+a fixed order.
 
 1. Splice the CPU model out of the machine's `cpu_type` (`splice_out_cpu_model`), defaulting to `cortex-a15`.
 2. Create the flattened device tree skeleton with `create_fdt`, then add timer nodes.
@@ -200,7 +256,8 @@ A parallel `irqmap[]` table assigns SPI interrupt numbers. UART is IRQ 1, the fr
 6. Create the PL011 UART, then the six goldfish devices, then 32 virtio-mmio transports.
 7. Fill in `arm_boot_info` (kernel, initrd, cmdline) and call `arm_load_kernel`.
 
-A single helper creates the goldfish devices. The helper both instantiates the QEMU device and adds its device-tree node, so the two never drift apart:
+A single helper creates the goldfish devices. The helper both instantiates the QEMU device and adds its
+device-tree node, so the two never drift apart:
 
 ```c
 // Source: hw/arm/ranchu.c
@@ -215,7 +272,10 @@ create_simple_device(vbi, pic, RANCHU_GOLDFISH_SYNC, "goldfish_sync",
                      "generic,goldfish-sync", 2, 0, 0);
 ```
 
-The fourth argument (`sysbus_name`, here `"goldfish_fb"`) is the QEMU device type name. It must match a registered `TypeInfo`. The NUL-separated strings are the device tree `compatible` values. The guest kernel matches its drivers against them. The pipe device, notably, presents itself to the kernel as `google,android-pipe`.
+The fourth argument (`sysbus_name`, here `"goldfish_fb"`) is the QEMU device type name. It must match a
+registered `TypeInfo`. The NUL-separated strings are the device tree `compatible` values. The guest kernel
+matches its drivers against them. The pipe device, notably, presents itself to the kernel as
+`google,android-pipe`.
 
 ### 4.3.3 Board Initialization Sequence
 
@@ -245,11 +305,15 @@ sequenceDiagram
 
 ## 4.4 The Device Tree
 
-On ARM there is no ACPI; the guest kernel learns about hardware from a flattened device tree (FDT) blob. `ranchu` constructs that blob in memory during `ranchu_init` and hands it to the kernel through `arm_boot_info`.
+On ARM there is no ACPI; the guest kernel learns about hardware from a flattened device tree (FDT) blob.
+`ranchu` constructs that blob in memory during `ranchu_init` and hands it to the kernel through
+`arm_boot_info`.
 
 ### 4.4.1 Building the FDT in `ranchu.c`
 
-`create_fdt` allocates an empty device tree, then stamps in the root properties and a firmware node. The root's `compatible` string is literally `"ranchu"`, and the firmware node identifies the hardware as `ranchu` as well:
+`create_fdt` allocates an empty device tree, then stamps in the root properties and a firmware node. The
+root's `compatible` string is literally `"ranchu"`, and the firmware node identifies the hardware as `ranchu`
+as well:
 
 ```c
 // Source: hw/arm/ranchu.c
@@ -264,11 +328,16 @@ qemu_fdt_setprop_string(fdt, "/firmware/android", "compatible",
 qemu_fdt_setprop_string(fdt, "/firmware/android", "hardware", "ranchu");
 ```
 
-Each call to `create_simple_device` later appends a device node. The node has a `reg` tuple (base and size from `memmap`), an `interrupts` tuple (from `irqmap`), and the `compatible` strings. The virtio-mmio transports are added in reverse address order. This makes the finished tree list them lowest-address-first. The code calls out this subtlety explicitly in `create_virtio_devices`.
+Each call to `create_simple_device` later appends a device node. The node has a `reg` tuple (base and size
+from `memmap`), an `interrupts` tuple (from `irqmap`), and the `compatible` strings. The virtio-mmio
+transports are added in reverse address order. This makes the finished tree list them lowest-address-first.
+The code calls out this subtlety explicitly in `create_virtio_devices`.
 
 ### 4.4.2 The Glue's Device Tree Hook
 
-The board cannot know everything. The host side knows which guest partitions exist and where they live. That information has to reach the kernel through the device tree's `android,fstab` node. The board therefore exposes a callback hook, `qemu_device_tree_setup_callback`, and invokes it from inside `create_fdt`:
+The board cannot know everything. The host side knows which guest partitions exist and where they live. That
+information has to reach the kernel through the device tree's `android,fstab` node. The board therefore
+exposes a callback hook, `qemu_device_tree_setup_callback`, and invokes it from inside `create_fdt`:
 
 ```c
 // Source: hw/arm/ranchu.c
@@ -277,7 +346,10 @@ if (device_tree_setup_func) {
 }
 ```
 
-The glue *defines* `ranchu_device_tree_setup` (`android-qemu2-glue/qemu-setup.cpp:164`), while QEMU core installs it as that callback from `vl.c` via `qemu_device_tree_setup_callback(ranchu_device_tree_setup)` (`external/qemu/vl.c:4665`). It adds the `fstab` subtree. For each of the system and vendor partitions, it looks up the in-guest device path from the AVD and emits an `ext4` mount entry:
+The glue *defines* `ranchu_device_tree_setup` (`android-qemu2-glue/qemu-setup.cpp`), while QEMU core installs
+it as that callback from `vl.c` via `qemu_device_tree_setup_callback(ranchu_device_tree_setup)`
+(`external/qemu/vl.c`). It adds the `fstab` subtree. For each of the system and vendor partitions, it looks up
+the in-guest device path from the AVD and emits an `ext4` mount entry:
 
 ```cpp
 // Source: android-qemu2-glue/qemu-setup.cpp
@@ -296,13 +368,19 @@ if (vendor_path) {
 }
 ```
 
-The device tree is built collaboratively. The board contributes the hardware topology, the host contributes the storage topology, and the two meet inside one FDT.
+The device tree is built collaboratively. The board contributes the hardware topology, the host contributes
+the storage topology, and the two meet inside one FDT.
 
 ### 4.4.3 The Standalone DTB Builder
 
-There is a second, separate way the emulator produces a device tree: `android-qemu2-glue/dtb.cpp` writes a standalone `.dtb` file to disk. This path is used when the `KernelDeviceTreeBlobSupport` feature flag is set. `main.cpp` calls `createDtbFile` to produce `default.dtb`. Then it passes `-dtb <file>` to QEMU (`android-qemu2-glue/main.cpp:2926` and `:2937`).
+There is a second, separate way the emulator produces a device tree: `android-qemu2-glue/dtb.cpp` writes a
+standalone `.dtb` file to disk. This path is used when the `KernelDeviceTreeBlobSupport` feature flag is set.
+`main.cpp` calls `createDtbFile` to produce `default.dtb`. Then it passes `-dtb <file>` to QEMU
+(`android-qemu2-glue/main.cpp`).
 
-`createDtbFile` builds the same `android,firmware` / `android,fstab` / `android,vendor` structure. It builds the structure by hand against the `libdtb` structures (the `node` and `property` types from `dtc`) rather than QEMU's `qemu_fdt_*` helpers. Then it serializes the structure with `dt_to_blob`:
+`createDtbFile` builds the same `android,firmware` / `android,fstab` / `android,vendor` structure. It builds
+the structure by hand against the `libdtb` structures (the `node` and `property` types from `dtc`) rather than
+QEMU's `qemu_fdt_*` helpers. Then it serializes the structure with `dt_to_blob`:
 
 ```cpp
 // Source: android-qemu2-glue/dtb.cpp
@@ -315,7 +393,9 @@ char lit_mnt_flags_value[] = "noatime,ro,errors=panic";
 char lit_fsmgr_flags_value[] = "wait";
 ```
 
-The two device-tree paths produce equivalent `android,fstab` descriptions. The difference is only whether the tree is built live inside the board or pre-baked into a file that the kernel loads. Both ultimately tell the guest's first-stage init where to find the `vendor` (and optionally `system`) ext4 partitions.
+The two device-tree paths produce equivalent `android,fstab` descriptions. The difference is only whether the
+tree is built live inside the board or pre-baked into a file that the kernel loads. Both ultimately tell the
+guest's first-stage init where to find the `vendor` (and optionally `system`) ext4 partitions.
 
 ```mermaid
 graph TD
@@ -334,15 +414,27 @@ graph TD
 
 ## 4.5 The Glue Layer
 
-`android-qemu2-glue` is the third source tree, and it has no analog in upstream QEMU. Its files are listed in `android-qemu2-glue/CMakeLists.txt` and fall into a few groups. The groups are the device bridges (`emulation/android_pipe_device.cpp`, `emulation/goldfish_sync.cpp`) and the agent implementations (`qemu-*-agent-impl.{c,cpp}`). The rest are the lifecycle setup (`qemu-setup.cpp`), the device-tree writer (`dtb.cpp`), and the program entry point (`main.cpp`).
+`android-qemu2-glue` is the third source tree, and it has no analog in upstream QEMU. Its files are listed in
+`android-qemu2-glue/CMakeLists.txt` and fall into a few groups. The groups are the device bridges
+(`emulation/android_pipe_device.cpp`, `emulation/goldfish_sync.cpp`) and the agent implementations
+(`qemu-*-agent-impl.{c,cpp}`). The rest are the lifecycle setup (`qemu-setup.cpp`), the device-tree writer
+(`dtb.cpp`), and the program entry point (`main.cpp`).
 
-The glue's purpose is to resolve an impedance mismatch. `android-emu` is written against abstract interfaces and knows nothing about QEMU's `DeviceState`, `QEMUFile`, or `MemoryRegion`. QEMU devices are written against abstract callback structs and know nothing about `android-emu`'s `AndroidPipe` or `GoldfishSyncCommandQueue`. The glue supplies the concrete functions on both sides and connects them. The technique is the same everywhere: a pair of vtables, one pointing each way.
+The glue's purpose is to resolve an impedance mismatch. `android-emu` is written against abstract interfaces
+and knows nothing about QEMU's `DeviceState`, `QEMUFile`, or `MemoryRegion`. QEMU devices are written against
+abstract callback structs and know nothing about `android-emu`'s `AndroidPipe` or `GoldfishSyncCommandQueue`.
+The glue supplies the concrete functions on both sides and connects them. The technique is the same
+everywhere: a pair of vtables, one pointing each way.
 
 ### 4.5.1 The Two-Vtable Pattern
 
-The cleanest example is the pipe device. `android_pipe_device.cpp` opens with a comment that states the contract exactly: "The host service pipe expects a device implementation that will implement the callbacks in `AndroidHwPipeFuncs`... The virtual device expects a service implementation that will implement the callbacks in `GoldfishPipeServiceOps`."
+The cleanest example is the pipe device. `android_pipe_device.cpp` opens with a comment that states the
+contract exactly: "The host service pipe expects a device implementation that will implement the callbacks in
+`AndroidHwPipeFuncs`... The virtual device expects a service implementation that will implement the callbacks
+in `GoldfishPipeServiceOps`."
 
-The glue defines a `GoldfishPipeServiceOps` struct full of lambdas. Each lambda forwards a QEMU device call into the matching `android-emu` `android_pipe_*` function, converting types at the boundary:
+The glue defines a `GoldfishPipeServiceOps` struct full of lambdas. Each lambda forwards a QEMU device call
+into the matching `android-emu` `android_pipe_*` function, converting types at the boundary:
 
 ```cpp
 // Source: android-qemu2-glue/emulation/android_pipe_device.cpp
@@ -364,9 +456,13 @@ static const GoldfishPipeServiceOps goldfish_pipe_service_ops = {
 };
 ```
 
-The `reinterpret_cast` from `GoldfishPipeBuffer*` to `AndroidPipeBuffer*` is load-bearing. The file defends it with `static_assert`s that the two structs have identical size and identical field offsets. This is the glue's whole character: it trusts that two independently-defined structs are layout-compatible, and it proves that trust at compile time.
+The `reinterpret_cast` from `GoldfishPipeBuffer*` to `AndroidPipeBuffer*` is load-bearing. The file defends it
+with `static_assert`s that the two structs have identical size and identical field offsets. This is the glue's
+whole character: it trusts that two independently-defined structs are layout-compatible, and it proves that
+trust at compile time.
 
-The binding happens in one function, `qemu_android_pipe_init`, which installs the ops into the device and initializes the pipe service's threading:
+The binding happens in one function, `qemu_android_pipe_init`, which installs the ops into the device and
+initializes the pipe service's threading:
 
 ```cpp
 // Source: android-qemu2-glue/emulation/android_pipe_device.cpp
@@ -380,11 +476,16 @@ bool qemu_android_pipe_init(android::VmLock* vmLock) {
 }
 ```
 
-Until that call runs, the QEMU device uses a defensive default. `goldfish_pipe.c` ships a `s_null_service_ops` whose `guest_open` logs "Android guest tried to open a pipe before service registration! Please call goldfish_pipe_set_service_ops() at setup time!" and returns NULL, force-closing the pipe (`hw/misc/goldfish_pipe.c:171` and `:197`). The null ops are a tripwire that catches a missing or mis-ordered glue setup.
+Until that call runs, the QEMU device uses a defensive default. `goldfish_pipe.c` ships a `s_null_service_ops`
+whose `guest_open` logs "Android guest tried to open a pipe before service registration! Please call
+goldfish_pipe_set_service_ops() at setup time!" and returns NULL, force-closing the pipe
+(`hw/misc/goldfish_pipe.c`). The null ops are a tripwire that catches a missing or mis-ordered glue setup.
 
 ### 4.5.2 The Sync Device Bridge
 
-`goldfish_sync.cpp` follows the identical pattern but with the vtables visibly pointing in opposite directions. `GoldfishSyncDeviceInterface` carries calls *from* the host service *into* the device, and `GoldfishSyncServiceOps` carries calls *from* the device *into* the host service:
+`goldfish_sync.cpp` follows the identical pattern but with the vtables visibly pointing in opposite
+directions. `GoldfishSyncDeviceInterface` carries calls *from* the host service *into* the device, and
+`GoldfishSyncServiceOps` carries calls *from* the device *into* the host service:
 
 ```cpp
 // Source: android-qemu2-glue/emulation/goldfish_sync.cpp
@@ -404,7 +505,8 @@ bool qemu_android_sync_init(android::VmLock* vmLock) {
 }
 ```
 
-`qemu_android_sync_init` calls *both* setters: `set_service_ops` points the device at the host, `set_hw_funcs` points the host at the device. After that one function returns, the two halves can call each other freely.
+`qemu_android_sync_init` calls *both* setters: `set_service_ops` points the device at the host, `set_hw_funcs`
+points the host at the device. After that one function returns, the two halves can call each other freely.
 
 ```mermaid
 graph TD
@@ -428,11 +530,16 @@ graph TD
 
 ## 4.6 Console Agents
 
-The pipe and sync bridges move bulk data. The *agents* are different: they are narrow control-plane vtables that let the host UI and the gRPC service manipulate one virtual device each. The battery agent sets the charge level, the sensors agent injects accelerometer readings, the user-event agent injects touch and key events, and so on. There are roughly two dozen of them.
+The pipe and sync bridges move bulk data. The *agents* are different: they are narrow control-plane vtables
+that let the host UI and the gRPC service manipulate one virtual device each. The battery agent sets the
+charge level, the sensors agent injects accelerometer readings, the user-event agent injects touch and key
+events, and so on. There are roughly two dozen of them.
 
 ### 4.6.1 The Agent Vtable
 
-The canonical list of agents is a single X-macro, `ANDROID_CONSOLE_AGENTS_LIST`, in `external/qemu/android/emu/agents/include/android/console.h`. Each entry pairs an agent type with the field name it occupies in the `AndroidConsoleAgents` struct:
+The canonical list of agents is a single X-macro, `ANDROID_CONSOLE_AGENTS_LIST`, in
+`external/qemu/android/emu/agents/include/android/console.h`. Each entry pairs an agent type with the field
+name it occupies in the `AndroidConsoleAgents` struct:
 
 ```cpp
 // Source: android/emu/agents/include/android/console.h
@@ -447,7 +554,9 @@ The canonical list of agents is a single X-macro, `ANDROID_CONSOLE_AGENTS_LIST`,
     X(QAndroidSurfaceAgent, surface)
 ```
 
-An agent is just a struct of function pointers. The battery agent's implementation in the glue, `qemu-battery-agent-impl.cpp`, is representative. Each member is a thin function that takes a VM lock and calls into the goldfish_battery device's C API.
+An agent is just a struct of function pointers. The battery agent's implementation in the glue,
+`qemu-battery-agent-impl.cpp`, is representative. Each member is a thin function that takes a VM lock and
+calls into the goldfish_battery device's C API.
 
 ```cpp
 // Source: android-qemu2-glue/qemu-battery-agent-impl.cpp
@@ -467,13 +576,21 @@ extern "C" const QAndroidBatteryAgent* const gQAndroidBatteryAgent =
         &sQAndroidBatteryAgent;
 ```
 
-When the UI slider moves the battery to 50%, it calls `agent->setChargeLevel(50)`, which acquires the VM lock and writes the goldfish_battery register through `goldfish_battery_set_prop`. The guest's battery driver sees the register change and reports a new level to the framework. The agent is the bridge from a host UI event to a guest hardware register.
+When the UI slider moves the battery to 50%, it calls `agent->setChargeLevel(50)`, which acquires the VM lock
+and writes the goldfish_battery register through `goldfish_battery_set_prop`. The guest's battery driver sees
+the register change and reports a new level to the framework. The agent is the bridge from a host UI event to
+a guest hardware register.
 
-The user-event agent works the same way but with input. `qemu-user-event-agent-impl.c` defines `sQAndroidUserEventAgent` with members like `.sendKey`, `.sendMouseEvent`, and `.sendTouchEvents`, each forwarding into the goldfish events device (`android-qemu2-glue/qemu-user-event-agent-impl.c:211`).
+The user-event agent works the same way but with input. `qemu-user-event-agent-impl.c` defines
+`sQAndroidUserEventAgent` with members like `.sendKey`, `.sendMouseEvent`, and `.sendTouchEvents`, each
+forwarding into the goldfish events device (`android-qemu2-glue/qemu-user-event-agent-impl.c`).
 
 ### 4.6.2 Injecting the Agents
 
-The agents are not magically available; they are *injected* through a factory at startup. The contract is in `AndroidConsoleFactory` (`android/emu/agents/.../AndroidAgentFactory.h`). A factory exposes a getter per agent. `injectConsoleAgents(factory)` copies every getter's result into the single global `AndroidConsoleAgents` struct that `getConsoleAgents()` returns.
+The agents are not magically available; they are *injected* through a factory at startup. The contract is in
+`AndroidConsoleFactory` (`android/emu/agents/.../AndroidAgentFactory.h`). A factory exposes a getter per
+agent. `injectConsoleAgents(factory)` copies every getter's result into the single global
+`AndroidConsoleAgents` struct that `getConsoleAgents()` returns.
 
 ```cpp
 // Source: android/emu/agents/src/android/emulation/control/AndroidAgentFactory.cpp
@@ -486,7 +603,10 @@ void android::emulation::injectConsoleAgents(const AndroidConsoleFactory& factor
 }
 ```
 
-The QEMU build supplies a concrete factory. `qemu-console-factory.cpp` defines `QemuAndroidConsoleAgentFactory`, whose every getter returns the corresponding `g*` global (the `gQAndroidBatteryAgent` we saw above), generated by another X-macro, `ANDROID_AGENTS_LIST`. `main.cpp` calls `injectQemuConsoleAgents` early in startup (`android-qemu2-glue/main.cpp:1704`):
+The QEMU build supplies a concrete factory. `qemu-console-factory.cpp` defines
+`QemuAndroidConsoleAgentFactory`, whose every getter returns the corresponding `g*` global (the
+`gQAndroidBatteryAgent` we saw above), generated by another X-macro, `ANDROID_AGENTS_LIST`. `main.cpp` calls
+`injectQemuConsoleAgents` early in startup (`android-qemu2-glue/main.cpp`):
 
 ```cpp
 // Source: android-qemu2-glue/qemu-console-factory.cpp
@@ -499,7 +619,10 @@ void injectQemuConsoleAgents(const char* factory) {
 }
 ```
 
-After this runs, any code anywhere in the emulator can call `getConsoleAgents()->battery->setChargeLevel(...)` without knowing or caring that the implementation lives in QEMU's address space. That decoupling is exactly the point of the factory: `android-emu` depends only on the vtable, and the QEMU build wires in the real functions. A headless or test build injects a different factory and gets stub agents.
+After this runs, any code anywhere in the emulator can call `getConsoleAgents()->battery->setChargeLevel(...)`
+without knowing or caring that the implementation lives in QEMU's address space. That decoupling is exactly
+the point of the factory: `android-emu` depends only on the vtable, and the QEMU build wires in the real
+functions. A headless or test build injects a different factory and gets stub agents.
 
 ```mermaid
 sequenceDiagram
@@ -521,11 +644,15 @@ sequenceDiagram
 
 ## 4.7 Lifecycle and Setup
 
-The glue runs through a deliberate startup sequence. The two functions that matter are in `android-qemu2-glue/qemu-setup.cpp`: `qemu_android_emulation_early_setup`, run before QEMU has built the machine, and `qemu_android_emulation_setup`, run after.
+The glue runs through a deliberate startup sequence. The two functions that matter are in
+`android-qemu2-glue/qemu-setup.cpp`: `qemu_android_emulation_early_setup`, run before QEMU has built the
+machine, and `qemu_android_emulation_setup`, run after.
 
 ### 4.7.1 Early Setup
 
-`qemu_android_emulation_early_setup` installs everything QEMU will need before it instantiates devices. It connects the device bridges from sections 4.5.1 and 4.5.2. It also initializes the host pipe and sync services, and it wires up snapshot support.
+`qemu_android_emulation_early_setup` installs everything QEMU will need before it instantiates devices. It
+connects the device bridges from sections 4.5.1 and 4.5.2. It also initializes the host pipe and sync
+services, and it wires up snapshot support.
 
 ```cpp
 // Source: android-qemu2-glue/qemu-setup.cpp
@@ -545,11 +672,17 @@ auto vm = getConsoleAgents()->vm;
 android::emulation::goldfish_address_space_set_vm_operations(vm);
 ```
 
-The same function also installs the `VmLock` and `DmaMap` implementations. It registers the audio capture and output engines, and it hooks QEMU's abort and crash handlers to the emulator's crash reporter. It also registers the netsim Bluetooth/Wi-Fi backend. Critically, it calls `qemu_looper_setForThread` and registers it as a per-thread setup callback so every QEMU thread shares the emulator's event loop.
+The same function also installs the `VmLock` and `DmaMap` implementations. It registers the audio capture and
+output engines, and it hooks QEMU's abort and crash handlers to the emulator's crash reporter. It also
+registers the netsim packet-stream backend (`register_netsim`) for Bluetooth, Wi-Fi, UWB, and NFC emulation.
+Critically, it calls `qemu_looper_setForThread` and registers it as a per-thread setup callback so every QEMU
+thread shares the emulator's event loop.
 
 ### 4.7.2 The Full Boot Picture
 
-The order is strict because each step depends on the previous one. Console agents must be injected before anything reads `getConsoleAgents()`. The pipe/sync services must be bound before the guest boots and opens `/dev/goldfish_pipe`. The device tree callback must be registered before the board builds the FDT.
+The order is strict because each step depends on the previous one. Console agents must be injected before
+anything reads `getConsoleAgents()`. The pipe/sync services must be bound before the guest boots and opens
+`/dev/goldfish_pipe`. The device tree callback must be registered before the board builds the FDT.
 
 ```mermaid
 graph TD
@@ -567,7 +700,9 @@ graph TD
 
 ### 4.7.3 VM Operations and Snapshots
 
-One agent is special: `QAndroidVmOperations` (the `vm` field) controls the VM itself rather than a single device. Its implementation, `qemu-vm-operations-impl.cpp`, maps emulator-level lifecycle calls onto QEMU's run-state machine:
+One agent is special: `QAndroidVmOperations` (the `vm` field) controls the VM itself rather than a single
+device. Its implementation, `qemu-vm-operations-impl.cpp`, maps emulator-level lifecycle calls onto QEMU's
+run-state machine:
 
 ```cpp
 // Source: android-qemu2-glue/qemu-vm-operations-impl.cpp
@@ -587,15 +722,24 @@ static const QAndroidVmOperations sQAndroidVmOperations = {
 };
 ```
 
-Snapshots are the reason so many of the pipe and sync service-ops lambdas in section 4.5 carry `save`/`load` variants. These variants funnel a QEMU `QEMUFile*` through a `QemuFileStream` adapter into `android-emu`'s `Stream` abstraction. When QEMU serializes device state, the goldfish devices delegate to the host pipe and sync services. Because of this, their host-side queues are saved and restored in lockstep with the guest-side device registers. The `QemuFileStream` adapter is itself a glue file (`android-qemu2-glue/base/files/QemuFileStream.cpp`).
+Snapshots are the reason so many of the pipe and sync service-ops lambdas in section 4.5 carry `save`/`load`
+variants. These variants funnel a QEMU `QEMUFile*` through a `QemuFileStream` adapter into `android-emu`'s
+`Stream` abstraction. When QEMU serializes device state, the goldfish devices delegate to the host pipe and
+sync services. Because of this, their host-side queues are saved and restored in lockstep with the guest-side
+device registers. The `QemuFileStream` adapter is itself a glue file
+(`android-qemu2-glue/base/files/QemuFileStream.cpp`).
 
 ---
 
 ## 4.8 The Pipe: Why the Fork Exists
 
-If you want one device that justifies the whole fork, it is `goldfish_pipe`. It is a fast, zero-copy-ish bidirectional channel between guest and host. Almost every interesting emulator feature rides on top of it: OpenGL/Vulkan command streams, ADB, sensors, the camera, and the modem.
+If you want one device that justifies the whole fork, it is `goldfish_pipe`. It is a fast, zero-copy-ish
+bidirectional channel between guest and host. Almost every interesting emulator feature rides on top of it:
+OpenGL/Vulkan command streams, ADB, sensors, the camera, and the modem.
 
-The guest interface is described in `external/qemu/android/docs/ANDROID-QEMU-PIPE.TXT`. From the guest, a process opens `/dev/qemu_pipe` (renamed `/dev/goldfish_pipe` on Linux 3.10 and later). It writes a NUL-terminated service name to select a host service. Then it uses ordinary `read()`/`write()`:
+The guest interface is described in `external/qemu/android/docs/ANDROID-QEMU-PIPE.TXT`. From the guest, a
+process opens `/dev/qemu_pipe` (renamed `/dev/goldfish_pipe` on Linux 3.10 and later). It writes a
+NUL-terminated service name to select a host service. Then it uses ordinary `read()`/`write()`:
 
 ```c
 // Source: android/docs/ANDROID-QEMU-PIPE.TXT
@@ -605,7 +749,11 @@ ret = write(fd, pipeName, strlen(pipeName)+1);
 // ... ready to go, use read() and write()
 ```
 
-On the QEMU side that channel is the `goldfish_pipe` device. On the host side it is the `AndroidPipe` service in `android-emu`. The connection between them is precisely the `GoldfishPipeServiceOps` vtable installed by `qemu_android_pipe_init` (section 4.5.1). When the guest writes to the pipe, the device's MMIO handler calls `service_ops->guest_send(...)`. This is the glue lambda that forwards into `android_pipe_guest_send`. That function dispatches to the named host service.
+On the QEMU side that channel is the `goldfish_pipe` device. On the host side it is the `AndroidPipe` service
+in `android-emu`. The connection between them is precisely the `GoldfishPipeServiceOps` vtable installed by
+`qemu_android_pipe_init` (section 4.5.1). When the guest writes to the pipe, the device's MMIO handler calls
+`service_ops->guest_send(...)`. This is the glue lambda that forwards into `android_pipe_guest_send`. That
+function dispatches to the named host service.
 
 ```mermaid
 sequenceDiagram
@@ -632,13 +780,18 @@ sequenceDiagram
     Dev-->>App: read() returns data
 ```
 
-The pipe is also why the fork keeps the `goldfish_address_space` PCI device (the `GOLDFISH_ADDRESS_SPACE_*` constants in `goldfish_defs.h`). The device provides shared host/guest memory regions, so the pipe can hand large buffers (graphics command streams, texture data) across the boundary. The pipe does not copy them through MMIO one word at a time. `qemu_android_address_space_device_init` in the early-setup function turns it on.
+The pipe is also why the fork keeps the `goldfish_address_space` PCI device (the `GOLDFISH_ADDRESS_SPACE_*`
+constants in `goldfish_defs.h`). The device provides shared host/guest memory regions, so the pipe can hand
+large buffers (graphics command streams, texture data) across the boundary. The pipe does not copy them
+through MMIO one word at a time. `qemu_android_address_space_device_init` in the early-setup function turns it
+on.
 
 ---
 
 ## 4.9 Try It
 
-These commands explore the fork from the checked-out tree (`external/qemu`) and from a running emulator. Run them from the QEMU source root.
+These commands explore the fork from the checked-out tree (`external/qemu`) and from a running emulator. Run
+them from the QEMU source root.
 
 Confirm the upstream base version the fork descends from.
 
@@ -683,7 +836,8 @@ On a running emulator, see the pipe device the guest opens. From inside `adb she
 adb shell ls -l /dev/goldfish_pipe
 ```
 
-Inspect the guest device tree the board built (ARM AVDs), which will show the `ranchu` compatible string and `android,fstab` node:
+Inspect the guest device tree the board built (ARM AVDs), which will show the `ranchu` compatible string and
+`android,fstab` node:
 
 ```bash
 adb shell 'ls /proc/device-tree/firmware/android/'
@@ -693,13 +847,29 @@ adb shell 'ls /proc/device-tree/firmware/android/'
 
 ## Summary
 
-- The emulator runs a fork of QEMU 2.12 (`external/qemu/QEMU_VERSION` reads `2.12.0`), not stock QEMU. The fork adds Android-specific "goldfish" devices, the `ranchu` machine boards, and two new source trees (`android/` and `android-qemu2-glue/`) absent from upstream.
-- Goldfish devices are ordinary QEMU `SysBusDevice` types under `hw/`. On x86 they are bolted onto the standard `pc-i440fx-2.12` board inside `#if defined(CONFIG_ANDROID)` and discovered via ACPI. On ARM/MIPS they are assembled by the `ranchu` board and discovered via a flattened device tree.
-- `ranchu` (`hw/arm/ranchu.c`) lays out a static memory map and IRQ map, and it builds the FDT in `create_fdt`. It creates each goldfish device with `create_simple_device`, which adds the matching `compatible` device-tree node so device and tree never drift.
-- The device tree is built collaboratively: the board provides hardware topology, and the glue's `ranchu_device_tree_setup` callback adds the `android,fstab` storage topology. A separate path, `dtb.cpp`, can pre-bake a `default.dtb` file passed via `-dtb`.
-- `android-qemu2-glue` bridges QEMU and `android-emu` with a two-vtable pattern. The device exposes service ops to the host, the host exposes hardware ops to the device, and one setup function (`qemu_android_pipe_init`, `qemu_android_sync_init`) snaps them together. Compile-time `static_assert`s guard the cross-tree struct layouts.
-- Console agents are narrow control-plane vtables (battery, sensors, user-event, vm) defined by the `ANDROID_CONSOLE_AGENTS_LIST` X-macro. `injectQemuConsoleAgents` installs the QEMU-backed implementations into the global `getConsoleAgents()` struct so the rest of the emulator can use them without depending on QEMU.
-- `goldfish_pipe` is the device that justifies the fork. It is a fast guest/host channel that carries graphics, ADB, sensors, and more. It connects the guest's `/dev/goldfish_pipe` to the host `AndroidPipe` service through the glue's `GoldfishPipeServiceOps` vtable.
+- The emulator runs a fork of QEMU 2.12 (`external/qemu/QEMU_VERSION` reads `2.12.0`), not stock QEMU. The
+  fork adds Android-specific "goldfish" devices, the `ranchu` machine boards, and two new source trees
+  (`android/` and `android-qemu2-glue/`) absent from upstream.
+- Goldfish devices are ordinary QEMU `SysBusDevice` types under `hw/`. On x86 they are bolted onto the
+  standard `pc-i440fx-2.12` board inside `#if defined(CONFIG_ANDROID)` and discovered via ACPI. On ARM/MIPS
+  they are assembled by the `ranchu` board and discovered via a flattened device tree.
+- `ranchu` (`hw/arm/ranchu.c`) lays out a static memory map and IRQ map, and it builds the FDT in
+  `create_fdt`. It creates each goldfish device with `create_simple_device`, which adds the matching
+  `compatible` device-tree node so device and tree never drift.
+- The device tree is built collaboratively: the board provides hardware topology, and the glue's
+  `ranchu_device_tree_setup` callback adds the `android,fstab` storage topology. A separate path, `dtb.cpp`,
+  can pre-bake a `default.dtb` file passed via `-dtb`.
+- `android-qemu2-glue` bridges QEMU and `android-emu` with a two-vtable pattern. The device exposes service
+  ops to the host, the host exposes hardware ops to the device, and one setup function
+  (`qemu_android_pipe_init`, `qemu_android_sync_init`) snaps them together. Compile-time `static_assert`s
+  guard the cross-tree struct layouts.
+- Console agents are narrow control-plane vtables (battery, sensors, user-event, vm) defined by the
+  `ANDROID_CONSOLE_AGENTS_LIST` X-macro. `injectQemuConsoleAgents` installs the QEMU-backed implementations
+  into the global `getConsoleAgents()` struct so the rest of the emulator can use them without depending on
+  QEMU.
+- `goldfish_pipe` is the device that justifies the fork. It is a fast guest/host channel that carries
+  graphics, ADB, sensors, and more. It connects the guest's `/dev/goldfish_pipe` to the host `AndroidPipe`
+  service through the glue's `GoldfishPipeServiceOps` vtable.
 
 ### Key Source Files
 

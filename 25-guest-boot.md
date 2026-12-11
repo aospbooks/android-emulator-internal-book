@@ -1,22 +1,41 @@
 # Chapter 25: Guest Boot
 
-When you launch the emulator, the host process does something deceptively involved for a few hundred milliseconds before any guest instruction runs. It picks a kernel image and reads the kernel's version out of the file. It assembles a kernel command line tailored to the AVD's hardware and feature flags. It packs a second blob of "userspace boot properties" into either the command line or a freshly rewritten ramdisk. Then it hands all of it to QEMU as `-kernel`, `-initrd`, and `-append`.
+When you launch the emulator, the host process does something deceptively involved for a few hundred
+milliseconds before any guest instruction runs. It picks a kernel image and reads the kernel's version out of
+the file. It assembles a kernel command line tailored to the AVD's hardware and feature flags. It packs a
+second blob of "userspace boot properties" into either the command line or a freshly rewritten ramdisk. Then
+it hands all of it to QEMU as `-kernel`, `-initrd`, and `-append`.
 
-From there the goldfish/ranchu kernel boots, mounts the ramdisk, and runs `init`. Then `init` parses `init.ranchu.rc` and the bootconfig the host injected. Two guest daemons, `qemu-props` and `qemud`, then reach back across virtual hardware. They pull the rest of the configuration that the host could not fit into the command line. Eventually the framework finishes starting. Then a one-line message travels back over a pipe to tell the host process that boot is complete.
+From there the goldfish/ranchu kernel boots, mounts the ramdisk, and runs `init`. Then `init` parses
+`init.ranchu.rc` and the bootconfig the host injected. Two guest daemons, `qemu-props` and `qemud`, then reach
+back across virtual hardware. They pull the rest of the configuration that the host could not fit into the
+command line. Eventually the framework finishes starting. Then a one-line message travels back over a pipe to
+tell the host process that boot is complete.
 
-This chapter follows that whole arc from the host side, because the host side is where the emulator source lives. The guest-side files (`init.ranchu.rc`, `fstab.ranchu`, the `qemu-props` and `qemud` binaries) ship from a separate AOSP repository, `device/generic/goldfish`. This chapter references them by name. Everything that *prepares* their inputs and *consumes* their outputs is in the QEMU tree under `external/qemu`. We trace kernel-version detection, command-line assembly, the bootconfig format, the legacy `boot-properties` qemud service, and the `QemuMiscPipe` boot-complete handshake — all grounded in real source.
+This chapter follows that whole arc from the host side, because the host side is where the emulator source
+lives. The guest-side files (`init.ranchu.rc`, `fstab.ranchu`, `qemu-props`, and `qemud`) live in the separate
+guest AOSP tree (`device/generic/goldfish`, outside the emulator superproject). This chapter references them
+by name. The host code that prepares their inputs and consumes their outputs lives under `external/qemu`. We
+trace kernel-version detection, command-line assembly, bootconfig
+(`external/qemu/android-qemu2-glue/main.cpp`), `boot-properties`
+(`external/qemu/android/emu/hardware/src/android/boot-properties.c`), and `QemuMiscPipe`
+(`external/qemu/android/android-emu/android/emulation/QemuMiscPipe.cpp`).
 
 ---
 
 ## 25.1 The Boot Pipeline From the Host's Point of View
 
-The emulator does not simply pass through whatever images the AVD points at. The host launcher computes a large set of boot inputs at startup, in `android-qemu2-glue/main.cpp`, and only then spawns the embedded QEMU machine. Three artifacts matter for boot:
+The emulator does not simply pass through whatever images the AVD points at. The host launcher computes a
+large set of boot inputs at startup, in `android-qemu2-glue/main.cpp`, and only then spawns the embedded QEMU
+machine. Three artifacts matter for boot:
 
 1. `-kernel` — the goldfish/ranchu kernel image (`hw->kernel_path`).
 2. `-initrd` — either the unmodified ramdisk, or a copy the host rewrote to append a bootconfig blob.
 3. `-append` — the kernel command line string, assembled from many sources.
 
-The decision of *which* ramdisk to pass hinges on a feature flag. In `android-qemu2-glue/main.cpp` the launcher checks whether the image expects properties delivered through Linux bootconfig rather than the kernel command line:
+The decision of *which* ramdisk to pass hinges on a feature flag. In `android-qemu2-glue/main.cpp` the
+launcher checks whether the image expects properties delivered through Linux bootconfig rather than the kernel
+command line:
 
 ```cpp
 // Source: external/qemu/android-qemu2-glue/main.cpp
@@ -34,20 +53,30 @@ if (hw->disk_ramdisk_path) {
 }
 ```
 
-When the `AndroidbootProps` family of flags is on (modern API levels), the launcher reserves a writable path named `initrd` next to the data partition. It arranges to write a modified ramdisk there. When the flag is off (older images), it passes the stock ramdisk untouched and instead stuffs the same properties directly onto the command line. Section 25.4 covers that fork in detail.
+When the `AndroidbootProps` family of flags is on (modern API levels), the launcher reserves a writable path
+named `initrd` next to the data partition. It arranges to write a modified ramdisk there. When the flag is off
+(older images), it passes the stock ramdisk untouched and instead stuffs the same properties directly onto the
+command line. Section 25.4 covers that fork in detail.
 
 ### 25.1.1 Goldfish and ranchu
 
-Two names recur. *Goldfish* is the original virtual hardware platform. It is a set of memory-mapped devices (the goldfish framebuffer, battery, audio, pipe, and so on). The emulator and a matching kernel both understand these devices.
+Two names recur. *Goldfish* is the original virtual hardware platform. It is a set of memory-mapped devices
+(the goldfish framebuffer, battery, audio, pipe, and so on). The emulator and a matching kernel both
+understand these devices.
 
-*Ranchu* is the newer, virtio-based machine type that QEMU2 uses. It keeps the goldfish pipe and a few goldfish devices. It replaces most block and network hardware with virtio. The guest never sees a literal product board; it sees `androidboot.hardware=ranchu`, and the Android HAL layer keys off that string. That property is hard-coded by the host in `userspace-boot-properties.cpp`:
+*Ranchu* is the newer, virtio-based machine type that QEMU2 uses. It keeps the goldfish pipe and a few
+goldfish devices. It replaces most block and network hardware with virtio. The guest never sees a literal
+product board; it sees `androidboot.hardware=ranchu`, and the Android HAL layer keys off that string. That
+property is hard-coded by the host in `userspace-boot-properties.cpp`:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/userspace-boot-properties.cpp
 params.push_back({"androidboot.hardware", "ranchu"});
 ```
 
-This is what makes `init.ranchu.rc` and `fstab.ranchu` the files in use. Android's init selects hardware-specific `.rc` and `fstab` files by the `ro.hardware` value, which derives from `androidboot.hardware`.
+This is what makes `init.ranchu.rc` and `fstab.ranchu` the files in use. Android's init selects
+hardware-specific `.rc` and `fstab` files by the `ro.hardware` value, which derives from
+`androidboot.hardware`.
 
 ### 25.1.2 Overview diagram
 
@@ -89,11 +118,15 @@ flowchart TD
 
 ## 25.2 Choosing and Inspecting the Kernel
 
-Before it can build a command line, the host reads the kernel's version straight out of the image file. Different goldfish/ranchu kernel versions need different command-line workarounds, so the launcher cannot guess — it parses the version from the binary.
+Before it can build a command line, the host reads the kernel's version straight out of the image file.
+Different goldfish/ranchu kernel versions need different command-line workarounds, so the launcher cannot
+guess — it parses the version from the binary.
 
 ### 25.2.1 Reading the version from the image
 
-`android/kernel/kernel_utils.cpp` memory-maps the kernel file and looks for the version string in two ways. First, it checks the fixed offset that the Linux boot protocol defines. If that fails, it scans for the literal `"Linux version "` banner. If the kernel is gzip-compressed, it decompresses first and retries.
+`android/kernel/kernel_utils.cpp` memory-maps the kernel file and looks for the version string in two ways.
+First, it checks the fixed offset that the Linux boot protocol defines. If that fails, it scans for the
+literal `"Linux version "` banner. If the kernel is gzip-compressed, it decompresses first and retries.
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/kernel/kernel_utils.cpp
@@ -109,7 +142,10 @@ bool android_getKernelVersionOffset(const char* const kernelBits, size_t size,
 }
 ```
 
-The parsed version is packed into a single integer by `android_parseKernelVersion`, which shifts major, minor, and patch into one value. The enum `KernelVersion` in `android/kernel/kernel_utils.h` lists the milestones the code cares about — `KERNEL_VERSION_2_6_29`, `KERNEL_VERSION_4_14_112`, `KERNEL_VERSION_5_4_0`, and so on — so version comparisons become plain integer comparisons.
+The packed version is produced by `android_parseKernelVersion`, which shifts major, minor, and patch into one
+integer. The `KernelVersion` enum in `android/kernel/kernel_utils.h` lists key milestones
+(`KERNEL_VERSION_2_6_29`, `KERNEL_VERSION_4_14_112`, `KERNEL_VERSION_5_4_0`, and others), so version checks
+become plain integer comparisons.
 
 ### 25.2.2 Version-dependent command-line tweaks
 
@@ -129,7 +165,11 @@ if (isX86ish) {
 }
 ```
 
-On kernels 5.4 and newer the host re-enables a single 8250 UART (newer kernels disable them by default). On x86 kernels older than 5.4 it disables kvmclock, because of a hang. The in-source comment references bug 67565886. According to that comment, the goldfish kernel's `clock_gettime()` could hang with two cores and kvmclock enabled, and this took SurfaceFlinger down with it. This is exactly the kind of decision that requires the kernel version. It explains why the host parses the image at all.
+On kernels 5.4 and newer the host re-enables a single 8250 UART (newer kernels disable them by default). On
+x86 kernels older than 5.4 it disables kvmclock, because of a hang. The in-source comment references
+bug 67565886. According to that comment, the goldfish kernel's `clock_gettime()` could hang with two cores and
+kvmclock enabled, and this took SurfaceFlinger down with it. This is exactly the kind of decision that
+requires the kernel version. It explains why the host parses the image at all.
 
 Kernel-version detection: how the host derives version-specific command-line flags.
 
@@ -160,17 +200,25 @@ flowchart TD
 
 ## 25.3 Assembling the Kernel Command Line
 
-The kernel command line is built by `emulator_getKernelParameters` in `android/main-kernel-parameters.cpp`. It is not a single template; it is an accumulation into an `android::ParameterList`, layered from several sources in a fixed order.
+The kernel command line is built by `emulator_getKernelParameters` in `android/main-kernel-parameters.cpp`. It
+is not a single template; it is an accumulation into an `android::ParameterList`, layered from several sources
+in a fixed order.
 
 ### 25.3.1 Sources, in order
 
-The function pulls from these inputs, and the order matters because later parameters can override earlier ones at the kernel level:
+The function pulls from these inputs, and the order matters because later parameters can override earlier ones
+at the kernel level:
 
-1. **Image-supplied parameters.** If the system image ships a `kernel_cmdline.txt` (loaded into `imageKernelParameters`), the host trusts it wholesale and skips the per-arch defaults. The in-source comment is explicit: "all arch and version specific things must go into kernel_cmdline.txt".
-2. **Arch and version defaults.** Otherwise the host adds `clocksource=pit` on x86, the UART and kvmclock tweaks from 25.2, and so on.
+1. **Image-supplied parameters.** If the system image ships a `kernel_cmdline.txt` (loaded into
+   `imageKernelParameters`), the host trusts it wholesale and skips the per-arch defaults. The in-source
+   comment is explicit: "all arch and version specific things must go into kernel_cmdline.txt".
+2. **Arch and version defaults.** Otherwise the host adds `clocksource=pit` on x86, the UART and kvmclock
+   tweaks from 25.2, and so on.
 3. **Serial-port console wiring**, via `setupVirtualSerialPorts` (25.3.3).
-4. **Contiguous memory (CMA)** for software renderers, sized from the GL framebuffer estimate, when `GLDirectMem` is off.
-5. **System-as-root / dynamic-partition root device** parameters, such as `skip_initramfs`, `rootwait`, `init=/init`, and a `root=` device.
+4. **Contiguous memory (CMA)** for software renderers, sized from the GL framebuffer estimate, when
+   `GLDirectMem` is off.
+5. **System-as-root / dynamic-partition root device** parameters, such as `skip_initramfs`, `rootwait`,
+   `init=/init`, and a `root=` device.
 6. **AVD-level and ramoops/pstore parameters**, plus the per-AVD `kernel.parameters` from hardware-qemu.ini.
 7. **Userspace boot props or the literal token `bootconfig`**, appended last (25.4).
 
@@ -189,15 +237,21 @@ if (android::featurecontrol::isEnabled(android::featurecontrol::SystemAsRoot)) {
 }
 ```
 
-If verified-boot parameters are present they supply the `root=` device (a dm-verity mapped device), so the host suppresses its own default to avoid a conflict.
+If verified-boot parameters are present they supply the `root=` device (a dm-verity mapped device), so the
+host suppresses its own default to avoid a conflict.
 
 ### 25.3.2 ChromeOS short-circuit
 
-There is one early return to note. If the target is ChromeOS (`isCros`), none of the Android logic applies. The function returns a fixed, terse command line: `root=/dev/sda3`, `cros_legacy`, `cros_debug`, and a console only when `-show-kernel` is set. This is the one place where the same host code path serves a non-Android guest. It returns before it touches any Android-specific parameter.
+There is one early return to note. If the target is ChromeOS (`isCros`), none of the Android logic applies.
+The function returns a fixed, terse command line: `root=/dev/sda3`, `cros_legacy`, `cros_debug`, and a console
+only when `-show-kernel` is set. This is the one place where the same host code path serves a non-Android
+guest. It returns before it touches any Android-specific parameter.
 
 ### 25.3.3 Serial ports and the console
 
-`setupVirtualSerialPorts` in `android/emulation/SetupParameters.cpp` decides which TTY the kernel logs to. Under QEMU2 (`isQemu2 == true`) a single virtual TTY carries `-show-kernel`, `-shell`, and `-logcat` output. The function appends `console=` parameters keyed off the per-arch serial prefix:
+`setupVirtualSerialPorts` in `android/emulation/SetupParameters.cpp` decides which TTY the kernel logs to.
+Under QEMU2 (`isQemu2 == true`) a single virtual TTY carries `-show-kernel`, `-shell`, and `-logcat` output.
+The function appends `console=` parameters keyed off the per-arch serial prefix:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/emulation/SetupParameters.cpp
@@ -212,7 +266,10 @@ if (optionShowKernel || isARMish) {
 }
 ```
 
-The serial prefix is architecture-specific. The `TargetInfo kTarget` table in `android-qemu2-glue/main.cpp` defines it per build: `ttyAMA` for ARM and ARM64, `ttyS` for x86 and x86_64, `ttyGF` for the (legacy) MIPS targets. When the user passes `-virtio-console`, the prefix is overridden to `hvc`. Without `-show-kernel`, the function adds `console=0` so the kernel does not spam the framebuffer's virtual console.
+The serial prefix is architecture-specific. The `TargetInfo kTarget` table in `android-qemu2-glue/main.cpp`
+defines it per build: `ttyAMA` for ARM and ARM64, `ttyS` for x86 and x86_64, `ttyGF` for the (legacy) MIPS
+targets. When the user passes `-virtio-console`, the prefix is overridden to `hvc`. Without `-show-kernel`,
+the function adds `console=0` so the kernel does not spam the framebuffer's virtual console.
 
 Command-line assembly order inside emulator_getKernelParameters.
 
@@ -239,11 +296,17 @@ flowchart TD
 
 ## 25.4 Userspace Boot Properties and the Bootconfig Fork
 
-The guest needs to know many things. Examples are which GLES version to advertise, the GL transport name, the AVD serial number, the adb public key, and foldable posture configuration. These are not kernel concerns. They are Android *properties* read by userspace during early boot. The host computes them in `getUserspaceBootProperties` (`android/userspace-boot-properties.cpp`), which returns a list of key/value pairs.
+The guest needs to know many things. Examples are which GLES version to advertise, the GL transport name, the
+AVD serial number, the adb public key, and foldable posture configuration. These are not kernel concerns. They
+are Android *properties* read by userspace during early boot. The host computes them in
+`getUserspaceBootProperties` (`android/userspace-boot-properties.cpp`), which returns a list of key/value
+pairs.
 
 ### 25.4.1 Two naming schemes
 
-The same logical setting has two possible property names depending on the `AndroidbootProps` / `AndroidbootProps2` feature flags. Old images read bare `qemu.*` properties; modern images read `androidboot.*` properties delivered via bootconfig. The function picks the name set up front:
+The same logical setting has two possible property names depending on the `AndroidbootProps` /
+`AndroidbootProps2` feature flags. Old images read bare `qemu.*` properties; modern images read
+`androidboot.*` properties delivered via bootconfig. The function picks the name set up front:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/userspace-boot-properties.cpp
@@ -261,7 +324,11 @@ if (fc::isEnabled(fc::AndroidbootProps) ||
 }
 ```
 
-The list it builds always contains `androidboot.hardware=ranchu` and an `androidboot.qemu=1` (or bare `qemu=1`) marker so the guest knows it is running under the emulator. It then conditionally appends dozens more properties. Examples are the GLES version, the vsync rate, and the adb public key fetched via `pubkey_from_privkey`. Others are the AVD name, foldable device-state XML, and Vulkan and ANGLE settings. Just before it returns, it deduplicates by key, warns on overrides, and logs every final property.
+The list it builds always contains `androidboot.hardware=ranchu` and an `androidboot.qemu=1` (or bare
+`qemu=1`) marker so the guest knows it is running under the emulator. It then conditionally appends dozens
+more properties. Examples are the GLES version, the vsync rate, and the adb public key fetched via
+`pubkey_from_privkey`. Others are the AVD name, foldable device-state XML, and Vulkan and ANGLE settings. Just
+before it returns, it deduplicates by key, warns on overrides, and logs every final property.
 
 ### 25.4.2 Where the properties go
 
@@ -285,7 +352,11 @@ if (fc::isEnabled(fc::AndroidbootProps) ||
 }
 ```
 
-When bootconfig is in play, the properties are written into a rewritten ramdisk (25.5). The only thing added to the command line is the literal token `bootconfig`. This token tells the Linux kernel to look for an appended bootconfig section in the initrd. When bootconfig is *not* in play, each `key=value` is appended to the command line directly. Either way the resulting list is passed as `userspaceBootProps` into `emulator_getKernelParameters`, which appends it at the very end.
+When bootconfig is in play, the properties are written into a rewritten ramdisk (25.5). The only thing added
+to the command line is the literal token `bootconfig`. This token tells the Linux kernel to look for an
+appended bootconfig section in the initrd. When bootconfig is *not* in play, each `key=value` is appended to
+the command line directly. Either way the resulting list is passed as `userspaceBootProps` into
+`emulator_getKernelParameters`, which appends it at the very end.
 
 Userspace boot property delivery: bootconfig versus command line.
 
@@ -311,7 +382,10 @@ flowchart TD
 
 ## 25.5 The Bootconfig Blob Format
 
-Linux bootconfig lets a bootloader append a structured configuration section to the end of the initrd image. The kernel detects it by a trailer at the very end of the initrd and parses it into `/proc/bootconfig`, where Android's `init` reads `androidboot.*` keys. The emulator implements the bootloader's half of this in `android/bootconfig.cpp`.
+Linux bootconfig lets a bootloader append a structured configuration section to the end of the initrd image.
+The kernel detects it by a trailer at the very end of the initrd and parses it into `/proc/bootconfig`, where
+Android's `init` reads `androidboot.*` keys. The emulator implements the bootloader's half of this in
+`android/bootconfig.cpp`.
 
 ### 25.5.1 The on-disk layout
 
@@ -323,11 +397,14 @@ The header `android/bootconfig.h` documents the exact layout in one line:
 //                                   ^ 4 byte aligned
 ```
 
-So the rewritten initrd starts with the original ramdisk. After it come the flattened key/value text, alignment padding, a little-endian size, a little-endian checksum, and the literal magic `#BOOTCONFIG\n`. The kernel reads the trailer from the end backward.
+So the rewritten initrd starts with the original ramdisk. After it come the flattened key/value text,
+alignment padding, a little-endian size, a little-endian checksum, and the literal magic `#BOOTCONFIG\n`. The
+kernel reads the trailer from the end backward.
 
 ### 25.5.2 Building the blob
 
-`flattenBootconfig` serializes each pair as `key="value"\n` and terminates with a NUL. `buildBootconfigBlob` then pads to a 4-byte boundary, computes a byte-sum checksum, and appends the size, checksum, and magic:
+`flattenBootconfig` serializes each pair as `key="value"\n` and terminates with a NUL. `buildBootconfigBlob`
+then pads to a 4-byte boundary, computes a byte-sum checksum, and appends the size, checksum, and magic:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/bootconfig.cpp
@@ -349,11 +426,14 @@ std::vector<char> buildBootconfigBlob(const size_t srcSize,
 }
 ```
 
-Note that the alignment is computed against `srcSize + blob.size()`. This is the *combined* length of the source ramdisk plus the flattened bootconfig. The trailer must land on a 4-byte boundary, measured from the start of the whole image and not just the bootconfig section.
+Note that the alignment is computed against `srcSize + blob.size()`. This is the *combined* length of the
+source ramdisk plus the flattened bootconfig. The trailer must land on a 4-byte boundary, measured from the
+start of the whole image and not just the bootconfig section.
 
 ### 25.5.3 Writing the new ramdisk
 
-`createRamdiskWithBootconfig` copies the source ramdisk byte-for-byte into the destination file, then appends the blob the kernel expects:
+`createRamdiskWithBootconfig` copies the source ramdisk byte-for-byte into the destination file, then appends
+the blob the kernel expects:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/bootconfig.cpp
@@ -362,7 +442,10 @@ if (r.first) { ... }
 return appendBootconfig(r.second, bootconfig, dstRamdisk.get());
 ```
 
-`copyFile` returns the number of bytes copied, which is the `srcSize` passed into `buildBootconfigBlob` so the alignment math is correct. The result is the writable `initrd` file the launcher pointed `-initrd` at back in 25.1. Because the host regenerates this file each cold boot, the bootconfig always reflects the current AVD configuration and feature flags.
+`copyFile` returns the number of bytes copied, which is the `srcSize` passed into `buildBootconfigBlob` so the
+alignment math is correct. The result is the writable `initrd` file the launcher pointed `-initrd` at back in
+25.1. Because the host regenerates this file each cold boot, the bootconfig always reflects the current AVD
+configuration and feature flags.
 
 Bootconfig blob layout appended to the ramdisk.
 
@@ -382,9 +465,12 @@ flowchart LR
 
 ## 25.6 Verified Boot Parameters
 
-The host injects verified-boot parameters for Play Store images and for any image that keeps dm-verity enabled. The kernel and `init` use these parameters to set up the verity device-mapper target and to report the boot state. These are not hard-coded; they are read from a per-AVD text-proto file.
+The host injects verified-boot parameters for Play Store images and for any image that keeps dm-verity
+enabled. The kernel and `init` use these parameters to set up the verity device-mapper target and to report
+the boot state. These are not hard-coded; they are read from a per-AVD text-proto file.
 
-In `main.cpp` the launcher only loads them under specific conditions — a Play Store image, or no `-writable-system`, or dynamic partitions:
+In `main.cpp` the launcher only loads them under specific conditions — a Play Store image, or no
+`-writable-system`, or dynamic partitions:
 
 ```cpp
 // Source: external/qemu/android-qemu2-glue/main.cpp
@@ -403,26 +489,45 @@ if (feature_is_enabled(kFeature_PlayStoreImage) ||
 }
 ```
 
-`getParametersFromFile` (in `android/verified-boot/load_config.cpp`) parses the file as a protobuf text format. It uses a `SimpleErrorCollector` that logs parse errors. It also validates each parameter against an allow-list of characters and rejects configs above `kMaxSupportedMajorVersion`. When the system is writable (an "unlocked" device) the host appends `androidboot.verifiedbootstate=orange`, which is the standard Android signal for an unlocked bootloader. The resulting list flows into *both* `getUserspaceBootProperties` (so it can supply the `root=` device) and `emulator_getKernelParameters`.
+`getParametersFromFile` (in `android/verified-boot/load_config.cpp`) parses the file as a protobuf text
+format. It uses a `SimpleErrorCollector` that logs parse errors. It also validates each parameter against an
+allow-list of characters and rejects configs above `kMaxSupportedMajorVersion`. When the system is writable
+(an "unlocked" device) the host appends `androidboot.verifiedbootstate=orange`, which is the standard Android
+signal for an unlocked bootloader. The resulting list flows into *both* `getUserspaceBootProperties` (so it
+can supply the `root=` device) and `emulator_getKernelParameters`.
 
 ---
 
 ## 25.7 init, init.ranchu.rc, and the Guest-Side Daemons
 
-Everything up to this point happens before the first guest instruction. Once QEMU starts the ranchu machine, the goldfish/ranchu kernel boots, mounts the ramdisk, and runs `/init`. Android's `init` reads `init.rc` and the hardware-specific `init.ranchu.rc` (selected by `ro.hardware=ranchu`), and mounts partitions per `fstab.ranchu`. These three files ship in the separate `device/generic/goldfish` repository and are not part of the emulator tree. The host code is written specifically to feed them.
+Everything up to this point happens before the first guest instruction. Once QEMU starts the ranchu machine,
+the goldfish/ranchu kernel boots, mounts the ramdisk, and runs `/init`. Android's `init` reads `init.rc` and
+the hardware-specific `init.ranchu.rc` (selected by `ro.hardware=ranchu`), and mounts partitions per
+`fstab.ranchu`. Those guest files live in the external guest AOSP repository (`device/generic/goldfish`,
+outside the emulator superproject). The host code in
+`external/qemu/android/emu/hardware/src/android/boot-properties.c` and
+`external/qemu/android/emu/hardware/src/android/emulation/android_qemud.cpp` feeds them.
 
 ### 25.7.1 What init.ranchu.rc starts
 
 `init.ranchu.rc` defines emulator-specific services and on-boot actions. The two the host depends on are:
 
-- **`qemu-props`** — a one-shot daemon that connects to the host's `boot-properties` service, pulls the list of `qemu.*` properties, and calls `setprop` for each. This is the legacy delivery path for images that do *not* use bootconfig.
-- **`qemud`** — the guest end of the QEMU multiplexed pipe protocol, which brokers named-service connections (sensors, GSM, GPS, boot-properties, and more) over a single transport.
+- **`qemu-props`** — a one-shot daemon that connects to the host's `boot-properties` service, pulls the list
+  of `qemu.*` properties, and calls `setprop` for each. This is the legacy delivery path for images that do
+  *not* use bootconfig.
+- **`qemud`** — the guest end of the QEMU multiplexed pipe protocol, which brokers named-service connections
+  (sensors, GSM, GPS, boot-properties, and more) over a single transport.
 
-For bootconfig-based images, `init` reads the `androidboot.*` keys directly out of `/proc/bootconfig`. The kernel populates it from the blob in 25.5. So `qemu-props` has less to do, but other services still use the qemud transport.
+For bootconfig-based images, `init` reads the `androidboot.*` keys directly out of `/proc/bootconfig`. The
+kernel populates it from the blob in 25.5. So `qemu-props` has less to do, but other services still use the
+qemud transport.
 
 ### 25.7.2 The qemud transport
 
-`qemud` is a multiplexer: a single host/guest channel carries many logical service connections, each addressed by a service name. The host registers the transport in `android/emulation/android_qemud.cpp`. It initializes both the legacy serial-port path and the modern pipe path, because it cannot know in advance which one the guest will use:
+`qemud` is a multiplexer: a single host/guest channel carries many logical service connections, each addressed
+by a service name. The host registers the transport in `android/emulation/android_qemud.cpp`. It initializes
+both the legacy serial-port path and the modern pipe path, because it cannot know in advance which one the
+guest will use:
 
 ```cpp
 // Source: external/qemu/android/emu/hardware/src/android/emulation/android_qemud.cpp
@@ -452,7 +557,9 @@ static void _android_qemud_pipe_init(void) {
 }
 ```
 
-When the guest opens `/dev/goldfish_pipe` and writes `pipe:qemud:<service>`, the goldfish pipe layer routes it to these functions. They hand the connection to the named qemud service. Individual services register through `qemud_service_register`.
+When the guest opens `/dev/goldfish_pipe` and writes `pipe:qemud:<service>`, the goldfish pipe layer routes it
+to these functions. They hand the connection to the named qemud service. Individual services register through
+`qemud_service_register`.
 
 qemud multiplexing of named services over a single transport.
 
@@ -476,11 +583,14 @@ flowchart TD
 
 ## 25.8 The boot-properties qemud Service
 
-The legacy property channel is a qemud service named `boot-properties`, registered by `android/boot-properties.c`. The host accumulates a linked list of `key=value` strings during startup (for example the timezone), and serves them to the guest's `qemu-props` daemon on request.
+The legacy property channel is a qemud service named `boot-properties`, registered by
+`android/boot-properties.c`. The host accumulates a linked list of `key=value` strings during startup (for
+example the timezone), and serves them to the guest's `qemu-props` daemon on request.
 
 ### 25.8.1 The "list" command
 
-When `qemu-props` connects and sends the 4-byte command `list`, the service walks its linked list, sends every property, and terminates with a single NUL byte:
+When `qemu-props` connects and sends the 4-byte command `list`, the service walks its linked list, sends every
+property, and terminates with a single NUL byte:
 
 ```cpp
 // Source: external/qemu/android/emu/hardware/src/android/boot-properties.c
@@ -497,7 +607,10 @@ if (msglen == 4 && !memcmp(msg, "list", 4)) {
 }
 ```
 
-There is a subtle side effect here that matters for the whole chapter. Receiving `list` is the host's signal that a *fresh* boot is underway. So the host resets `guest_boot_completed` and `guest_data_partition_mounted` to false. This is why a guest-initiated reboot (which re-runs `qemu-props`, which re-sends `list`) correctly re-arms the boot-complete detection in 25.9.
+There is a subtle side effect here that matters for the whole chapter. Receiving `list` is the host's signal
+that a *fresh* boot is underway. So the host resets `guest_boot_completed` and `guest_data_partition_mounted`
+to false. This is why a guest-initiated reboot (which re-runs `qemu-props`, which re-sends `list`) correctly
+re-arms the boot-complete detection in 25.9.
 
 ### 25.8.2 Registration and seeding
 
@@ -512,7 +625,9 @@ QemudService*  serv = qemud_service_register( SERVICE_NAME,
                                               boot_property_load);
 ```
 
-`SERVICE_NAME` is `"boot-properties"`, and the `boot_property_save` / `boot_property_load` callbacks let the property list survive snapshot save/restore. One property the host seeds during setup is the host timezone, injected in `qemu-setup.cpp`:
+`SERVICE_NAME` is `"boot-properties"`, and the `boot_property_save` / `boot_property_load` callbacks let the
+property list survive snapshot save/restore. One property the host seeds during setup is the host timezone,
+injected in `qemu-setup.cpp`:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/qemu-setup.cpp
@@ -526,17 +641,22 @@ static void inject_timezone_boot_property() {
 }
 ```
 
-That adds `qemu.timezone`, which the guest uses so the emulated clock matches the host's wall-clock timezone without the user configuring anything.
+That adds `qemu.timezone`, which the guest uses so the emulated clock matches the host's wall-clock timezone
+without the user configuring anything.
 
 ---
 
 ## 25.9 Detecting Boot Complete: QemuMiscPipe
 
-The most important handshake in the chapter is how the host learns the guest has finished booting. The framework, late in startup, writes a short message into a goldfish pipe named `QemuMiscPipe`, and the host reacts. This service is registered in `android/emulation/QemuMiscPipe.cpp` and wired up during `qemu-setup.cpp` via `android_init_qemu_misc_pipe()`.
+The most important handshake in the chapter is how the host learns the guest has finished booting. The
+framework, late in startup, writes a short message into a goldfish pipe named `QemuMiscPipe`, and the host
+reacts. This service is registered in `android/emulation/QemuMiscPipe.cpp` and wired up during
+`qemu-setup.cpp` via `android_init_qemu_misc_pipe()`.
 
 ### 25.9.1 The message protocol
 
-The pipe is a simple request/response message pipe. The decode routine recognizes a handful of commands by prefix:
+The pipe is a simple request/response message pipe. The decode routine recognizes a handful of commands by
+prefix:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/emulation/QemuMiscPipe.cpp
@@ -555,15 +675,18 @@ if (beginWith(input, "heartbeat")) {
 
 Three messages flow over this pipe:
 
-1. `heartbeat` — periodic liveness pings that increment a counter; a watchdog thread can reboot a stalled guest if the count stops rising.
+1. `heartbeat` — periodic liveness pings that increment a counter; a watchdog thread can reboot a stalled
+   guest if the count stops rising.
 2. `bootcomplete` — the boot-finished signal, which spawns `bootCompleteFunction` on a detached thread.
-3. `get_random=N` — a request for N random bytes (the host fills the response with entropy from a Mersenne Twister).
+3. `get_random=N` — a request for N random bytes (the host fills the response with entropy from a Mersenne
+   Twister).
 
 Unrecognized commands get a 3-byte `"KO"` reply; recognized ones get `"OK"`.
 
 ### 25.9.2 What bootCompleteFunction does
 
-`bootCompleteFunction` records the boot duration, reports a metrics event, flips the global flag, and kicks off a long list of post-boot adb commands:
+`bootCompleteFunction` records the boot duration, reports a metrics event, flips the global flag, and kicks
+off a long list of post-boot adb commands:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/emulation/QemuMiscPipe.cpp
@@ -582,13 +705,21 @@ static void bootCompleteFunction() {
 }
 ```
 
-The boot time is measured against `s_reset_request_uptime_ms`. `signal_system_reset_was_requested()` stamps this value at each (re)boot, so the number is correct even after a reboot inside the guest. Before the flag is flipped, the host drops a `bootcompleted.ini` marker file in the AVD directory.
+The boot time is measured against `s_reset_request_uptime_ms`. `signal_system_reset_was_requested()` stamps
+this value at each (re)boot, so the number is correct even after a reboot inside the guest. Before the flag is
+flipped, the host drops a `bootcompleted.ini` marker file in the AVD directory.
 
-Then it tunes the booted system through adb. It raises the screen-off timeout and the logcat buffer to 2M, and it enables auto-rotate on non-automotive devices. It installs device-skin overlays for the AVD's hardware and configures foldable hinge/posture geometry. It also applies any pending language/country/locale changes and restarts zygote if needed. If the AVD was launched purely to time a boot (`test_quitAfterBootTimeOut`), it shuts the VM down instead.
+Then it tunes the booted system through adb. It raises the screen-off timeout and the logcat buffer to 2M, and
+it enables auto-rotate on non-automotive devices. It installs device-skin overlays for the AVD's hardware and
+configures foldable hinge/posture geometry. It also applies any pending language/country/locale changes and
+restarts zygote if needed. If the AVD was launched purely to time a boot (`test_quitAfterBootTimeOut`), it
+shuts the VM down instead.
 
 ### 25.9.3 The fallback path for old images
 
-Not every API level reports `bootcomplete` over the pipe. `android/emulation/control/ServiceUtils.cpp` provides a fallback for images before API 28. If the flag is not already set and the API level is low, it polls the guest property `dev.bootcomplete` over adb:
+Not every API level reports `bootcomplete` over the pipe. `android/emulation/control/ServiceUtils.cpp`
+provides a fallback for images before API 28. If the flag is not already set and the API level is low, it
+polls the guest property `dev.bootcomplete` over adb:
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/emulation/control/ServiceUtils.cpp
@@ -608,7 +739,9 @@ if (!getConsoleAgents()->settings->guest_boot_completed() &&
 return getConsoleAgents()->settings->guest_boot_completed();
 ```
 
-So there are two detection mechanisms, and the API level decides which one applies. The modern pipe push (`bootcomplete` on `QemuMiscPipe`) serves API 28 and up. An adb `getprop dev.bootcomplete` poll serves older images. Both converge on the same `guest_boot_completed` flag.
+So there are two detection mechanisms, and the API level decides which one applies. The modern pipe push
+(`bootcomplete` on `QemuMiscPipe`) serves API 28 and up. An adb `getprop dev.bootcomplete` poll serves older
+images. Both converge on the same `guest_boot_completed` flag.
 
 Boot-complete handshake and the API-level fallback.
 
@@ -636,13 +769,18 @@ sequenceDiagram
 Putting the pieces in sequence, a cold boot of a modern AVD looks like this from the host process outward:
 
 1. The launcher reads the kernel image and parses its version (25.2).
-2. `getUserspaceBootProperties` builds the property list; `emulator_getKernelParameters` builds the command line (25.3, 25.4).
-3. If bootconfig is enabled, `createRamdiskWithBootconfig` rewrites the ramdisk with the property blob and the command line carries only the `bootconfig` token (25.5).
+2. `getUserspaceBootProperties` builds the property list; `emulator_getKernelParameters` builds the command
+   line (25.3, 25.4).
+3. If bootconfig is enabled, `createRamdiskWithBootconfig` rewrites the ramdisk with the property blob and the
+   command line carries only the `bootconfig` token (25.5).
 4. Verified-boot parameters are merged in for Play Store / verity images (25.6).
 5. QEMU starts the ranchu machine with `-kernel`, `-initrd`, and `-append`.
-6. The kernel boots, mounts the ramdisk, parses `/proc/bootconfig`, and runs `init`, which reads `init.ranchu.rc` and `fstab.ranchu` (25.7).
-7. `qemu-props` and `qemud` connect back to the host; the `boot-properties` service serves the property list and resets the boot flags (25.8).
-8. The framework finishes; it writes `bootcomplete` to `QemuMiscPipe`; the host flips `guest_boot_completed`, records the boot time, and runs post-boot adb tuning (25.9).
+6. The kernel boots, mounts the ramdisk, parses `/proc/bootconfig`, and runs `init`, which reads
+   `init.ranchu.rc` and `fstab.ranchu` (25.7).
+7. `qemu-props` and `qemud` connect back to the host; the `boot-properties` service serves the property list
+   and resets the boot flags (25.8).
+8. The framework finishes; it writes `bootcomplete` to `QemuMiscPipe`; the host flips `guest_boot_completed`,
+   records the boot time, and runs post-boot adb tuning (25.9).
 
 Cold boot timeline from launcher to boot complete.
 
@@ -672,23 +810,27 @@ sequenceDiagram
 
 ## 25.11 Try It
 
-You can observe most of the boot pipeline from a normal emulator run. The exact launcher binary name differs per SDK install, but these work against any running AVD:
+You can observe most of the boot pipeline from a normal emulator run. The exact launcher binary name differs
+per SDK install, but these work against any running AVD:
 
-- Print the full QEMU command line, including `-kernel`, `-initrd`, and the assembled `-append`, by launching with init verbosity:
+- Print the full QEMU command line, including `-kernel`, `-initrd`, and the assembled `-append`, by launching
+  with init verbosity:
 
-```bash
-emulator -avd <name> -verbose -debug init -show-kernel
-```
+    ```bash
+    emulator -avd <name> -verbose -debug init -show-kernel
+    ```
 
-  Look in the log for "Concatenated QEMU options" and "Userspace boot properties" — these are dumped by `main.cpp` and `getUserspaceBootProperties` respectively.
+    Look in the log for "Concatenated QEMU options" and "Userspace boot properties". These are dumped by
+    `main.cpp` and `getUserspaceBootProperties` respectively.
 
 - Inspect the bootconfig the host injected, from inside the guest:
 
-```bash
-adb shell cat /proc/bootconfig
-```
+    ```bash
+    adb shell cat /proc/bootconfig
+    ```
 
-  You should see `androidboot.hardware = "ranchu"` and the `androidboot.*` keys the host computed, matching the list logged above.
+    You should see `androidboot.hardware = "ranchu"` and the `androidboot.*` keys the host computed, matching
+    the list logged above.
 
 - Confirm the `androidboot.hardware` value and the ranchu init/fstab selection:
 
@@ -697,14 +839,16 @@ adb shell getprop ro.hardware
 adb shell getprop ro.boot.hardware
 ```
 
-- Read the boot-complete property the older detection path polls, and the timezone seeded over `boot-properties`:
+- Read the boot-complete property the older detection path polls, and the timezone seeded over
+  `boot-properties`:
 
 ```bash
 adb shell getprop dev.bootcomplete
 adb shell getprop persist.sys.timezone
 ```
 
-- Watch the host detect boot completion. Cold boot with init verbosity and grep the host log for the line `Boot completed in <N> ms`, emitted by `bootCompleteFunction`:
+- Watch the host detect boot completion. Cold boot with init verbosity and grep the host log for the line
+  `Boot completed in <N> ms`, emitted by `bootCompleteFunction`:
 
 ```bash
 emulator -avd <name> -no-snapshot -verbose -debug init 2>&1 | grep "Boot completed"
@@ -720,15 +864,30 @@ find "$HOME/.android/avd/<name>.avd" -name bootcompleted.ini
 
 ## Summary
 
-- The host launcher (`android-qemu2-glue/main.cpp`) prepares three boot artifacts before QEMU starts. They are `-kernel` (the goldfish/ranchu image), `-initrd` (stock or bootconfig-rewritten ramdisk), and `-append` (the assembled command line).
-- The host parses the kernel version directly out of the image (`kernel_utils.cpp`). This lets it apply version-specific workarounds such as `8250.nr_uarts=1` on 5.4+ and `no-kvmclock` on older x86 kernels.
-- `emulator_getKernelParameters` layers the command line from several sources. In order, the sources are image params, arch/version defaults, serial-console wiring, and CMA. After them come the system-as-root root device, AVD params, and finally userspace boot props or the literal `bootconfig` token.
-- `getUserspaceBootProperties` computes Android properties (GLES version, GL transport, adb key, AVD name, foldable state, and more). The list always includes `androidboot.hardware=ranchu`. It uses either the `androidboot.*` or the legacy `qemu.*` naming scheme.
-- Modern images receive those properties through a Linux bootconfig blob. `createRamdiskWithBootconfig` appends the blob to a rewritten ramdisk, with the exact `[ramdisk][kv][pad][size][csum][#BOOTCONFIG]` trailer. Older images get the properties inline on the command line.
-- Verified-boot parameters are read from a per-AVD text-proto (`load_config.cpp`) for Play Store / dm-verity images and supply the `root=` device and verified-boot state.
-- Inside the guest, `init` selects `init.ranchu.rc` and `fstab.ranchu` by `ro.hardware=ranchu`. `qemu-props` pulls legacy properties from the host's `boot-properties` qemud service. `qemud` multiplexes all named services over the goldfish pipe.
-- Sending `list` to `boot-properties` resets `guest_boot_completed` and `guest_data_partition_mounted`, re-arming detection on every (re)boot.
-- The framework signals completion by writing `bootcomplete` to `QemuMiscPipe`; `bootCompleteFunction` records the boot time, flips `guest_boot_completed`, drops `bootcompleted.ini`, and runs post-boot adb tuning. Images before API 28 fall back to polling `dev.bootcomplete` over adb.
+- The host launcher (`android-qemu2-glue/main.cpp`) prepares three boot artifacts before QEMU starts. They are
+  `-kernel` (the goldfish/ranchu image), `-initrd` (stock or bootconfig-rewritten ramdisk), and `-append` (the
+  assembled command line).
+- The host parses the kernel version directly out of the image (`kernel_utils.cpp`). Based on that version, it
+  applies workarounds such as `8250.nr_uarts=1` on 5.4+ and `no-kvmclock` on older x86 kernels.
+- `emulator_getKernelParameters` layers the command line from several sources. In order, the sources are image
+  params, arch/version defaults, serial-console wiring, and CMA. After them come the system-as-root root
+  device, AVD params, and finally userspace boot props or the literal `bootconfig` token.
+- `getUserspaceBootProperties` computes Android properties (GLES version, GL transport, adb key, AVD name,
+  foldable state, and more). The list always includes `androidboot.hardware=ranchu`. It uses either the
+  `androidboot.*` or the legacy `qemu.*` naming scheme.
+- Modern images receive those properties through a Linux bootconfig blob. `createRamdiskWithBootconfig`
+  appends the blob to a rewritten ramdisk, with the exact `[ramdisk][kv][pad][size][csum][#BOOTCONFIG]`
+  trailer. Older images get the properties inline on the command line.
+- Verified-boot parameters are read from a per-AVD text-proto (`load_config.cpp`) for Play Store / dm-verity
+  images and supply the `root=` device and verified-boot state.
+- Inside the guest, `init` selects `init.ranchu.rc` and `fstab.ranchu` by `ro.hardware=ranchu`. `qemu-props`
+  pulls legacy properties from the host's `boot-properties` qemud service. `qemud` multiplexes all named
+  services over the goldfish pipe.
+- Sending `list` to `boot-properties` resets `guest_boot_completed` and `guest_data_partition_mounted`,
+  re-arming detection on every (re)boot.
+- The framework signals completion by writing `bootcomplete` to `QemuMiscPipe`; `bootCompleteFunction` records
+  the boot time, flips `guest_boot_completed`, drops `bootcompleted.ini`, and runs post-boot adb tuning.
+  Images before API 28 fall back to polling `dev.bootcomplete` over adb.
 
 ### Key Source Files
 

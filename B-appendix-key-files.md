@@ -1,35 +1,57 @@
 # Appendix B: Key Files Reference
 
-This appendix is a map. The preceding chapters walked through the Android Emulator one subsystem at a time. They cited the source as they went. This reference collects the single most important file or directory for each subsystem into tables. Scan the tables to find *where* something lives.
+This appendix is a map. The preceding chapters walked through the Android Emulator one subsystem at a time.
+They cited the source as they went. This reference collects the single most important file or directory for
+each subsystem into tables. Scan the tables to find *where* something lives.
 
-Every path here is repo-relative. Each path starts at a top-level project directory that you can `cd` into from the emulator superproject root. Every entry was opened and confirmed against the real tree, not reconstructed from memory.
+Every path here is repo-relative. Each path starts at a top-level project directory that you can `cd` into
+from the emulator superproject root. Every entry was opened and confirmed against the real tree, not
+reconstructed from memory.
 
 The emulator is not one repository. It is a superproject that combines five parts.
 
-The first part is a heavily patched QEMU fork (`external/qemu/`). The second is a set of standalone host libraries that QEMU links against (`hardware/google/aemu/`, `hardware/google/gfxstream/`). The third is the guest-side drivers and HALs that ship inside the system image (`device/generic/`). The fourth is a separate crosvm-based virtual device (`device/google/cuttlefish/`). The fifth is shared host tooling (`tools/`).
+The first part is a heavily patched QEMU fork (`external/qemu/`). The second is a set of standalone host
+libraries that QEMU links against (`hardware/google/aemu/`, `hardware/google/gfxstream/`). The third is the
+guest-side drivers and HALs that ship inside the system image (`device/generic/`). The fourth is a separate
+crosvm-based virtual device (`device/google/cuttlefish/`). The fifth is shared host tooling (`tools/`).
 
-The tables below follow that layering. They start with the build system, then QEMU and its glue, then the `android-emu` core. Next come the control plane, graphics, media, connectivity, UI, guest integration, Cuttlefish, and finally infrastructure. Within each table the rows run roughly from entry point to leaf.
+The tables below follow that layering. They start with the build system, then QEMU and its glue, then the
+`android-emu` core. Next come the control plane, graphics, media, connectivity, UI, guest integration,
+Cuttlefish, and finally infrastructure. Within each table the rows run roughly from entry point to leaf.
 
 ---
 
 ## B.1 How to Read the Paths
 
-Every path in this appendix is rooted at one of the superproject's top-level directories. Knowing which directory a file lives under already tells you a lot about what it is and which build produces it.
+Every path in this appendix is rooted at one of the superproject's top-level directories. Knowing which
+directory a file lives under already tells you a lot about what it is and which build produces it.
 
 The six roots that matter for this book are these.
 
-- `external/qemu/` is the QEMU fork. It contains both upstream QEMU (`hw/`, `vl.c`, `cpus.c`) and a large `android/` subtree of emulator-specific code that upstream QEMU has never seen. The `android-qemu2-glue/` directory bridges the two.
-- `hardware/google/aemu/` is the base utility and host-common layer: a standalone CMake/Bazel library vendored into AOSP and built independently as well as inside the emulator.
-- `hardware/google/gfxstream/` is the graphics streaming renderer: also a standalone library that ships alongside `aemu`.
-- `device/generic/` holds guest-side code that compiles into the Android system image. It has `goldfish-opengl` (the guest GPU driver stack) and `vulkan-cereal` (a guest mirror of the gfxstream encoder).
-- `device/google/cuttlefish/` is the entire Cuttlefish virtual device — host launchers, guest HALs, and the orchestration that runs Android on crosvm rather than QEMU.
-- `tools/` holds cross-cutting host tools, most importantly `netsim` (the radio simulator) and `rootcanal` (the Bluetooth controller model).
+- `external/qemu/` is the QEMU fork. It contains both upstream QEMU (`hw/`, `vl.c`, `cpus.c`) and a large
+  `android/` subtree of emulator-specific code that upstream QEMU has never seen. The `android-qemu2-glue/`
+  directory bridges the two.
+- `hardware/google/aemu/` is the base utility and host-common layer: a standalone CMake/Bazel library vendored
+  into AOSP and built independently as well as inside the emulator.
+- `hardware/google/gfxstream/` is the graphics streaming renderer: also a standalone library that ships
+  alongside `aemu`.
+- `device/generic/` holds guest-side code that compiles into the Android system image. It has
+  `goldfish-opengl` (the guest GPU driver stack) and `vulkan-cereal` (a guest mirror of the gfxstream
+  encoder).
+- `device/google/cuttlefish/` is the entire Cuttlefish virtual device — host launchers, guest HALs, and the
+  orchestration that runs Android on crosvm rather than QEMU.
+- `tools/` holds cross-cutting host tools, most importantly `netsim` (the radio simulator) and `rootcanal`
+  (the Bluetooth controller model).
 
-When a chapter cites `external/qemu/android/android-emu/android/console.cpp`, read the path in parts. The `external/qemu/` prefix tells you the file is part of the QEMU fork. The `android/android-emu/` part tells you it is the core host emulation library. The rest is the path within that library.
+When a chapter cites `external/qemu/android/android-emu/android/console.cpp`, read the path in parts. The
+`external/qemu/` prefix tells you the file is part of the QEMU fork. The `android/android-emu/` part tells you
+it is the core host emulation library. The rest is the path within that library.
 
 ### B.1.1 The directory layering at a glance
 
-The diagram below shows how the top-level source roots flow down from the build system at the top. They pass through the QEMU fork, glue layer, and android-emu core. Then they reach the host-side renderer, control plane, and Qt UI. The guest image is a separate column. The host talks to it over pipes and sockets.
+The diagram below shows how the top-level source roots flow down from the build system at the top. They pass
+through the QEMU fork, glue layer, and android-emu core. Then they reach the host-side renderer, control
+plane, and Qt UI. The guest image is a separate column. The host talks to it over pipes and sockets.
 
 ```mermaid
 flowchart TB
@@ -71,7 +93,9 @@ flowchart TB
 
 ## B.2 Build System
 
-A Python orchestration layer configures and builds the emulator. It drives CMake, which in turn drives Ninja and a set of toolchain files. The Python tasks live under `external/qemu/android/build/python/aemu/` and the CMake entry point is the top of the QEMU fork.
+A Python orchestration layer configures and builds the emulator. It drives CMake, which in turn drives Ninja
+and a set of toolchain files. The Python tasks live under `external/qemu/android/build/python/aemu/` and the
+CMake entry point is the top of the QEMU fork.
 
 | File / Directory | Purpose |
 |---|---|
@@ -91,7 +115,10 @@ A Python orchestration layer configures and builds the emulator. It drives CMake
 
 ## B.3 QEMU Fork and Glue
 
-`external/qemu/` is a fork of QEMU, not a clean upstream checkout. The upstream machinery (`vl.c`, `cpus.c`, `hw/`) is still there. The fork also adds a large `android/` subtree and an `android-qemu2-glue/` bridge layer. The glue lets QEMU call into the emulator's host services. It also lets the emulator drive the QEMU machine.
+`external/qemu/` is a fork of QEMU, not a clean upstream checkout. The upstream machinery (`vl.c`, `cpus.c`,
+`hw/`) is still there. The fork also adds a large `android/` subtree and an `android-qemu2-glue/` bridge
+layer. The glue lets QEMU call into the emulator's host services. It also lets the emulator drive the QEMU
+machine.
 
 | File / Directory | Purpose |
 |---|---|
@@ -115,7 +142,9 @@ A Python orchestration layer configures and builds the emulator. It drives CMake
 
 ## B.4 android-emu Core
 
-`external/qemu/android/android-emu/android/` is the heart of the host-side emulation. It covers AVD handling, the goldfish pipe service registry, sensors, snapshots, the OpenGL ES bring-up, ADB, and the command-line front end. Most emulator-specific behavior that is not strictly a QEMU device lives here.
+`external/qemu/android/android-emu/android/` is the heart of the host-side emulation. It covers AVD handling,
+the goldfish pipe service registry, sensors, snapshots, the OpenGL ES bring-up, ADB, and the command-line
+front end. Most emulator-specific behavior that is not strictly a QEMU device lives here.
 
 | File / Directory | Purpose |
 |---|---|
@@ -132,6 +161,7 @@ A Python orchestration layer configures and builds the emulator. It drives CMake
 | `external/qemu/android/android-emu/android/snapshot/Quickboot.cpp` | Quickboot orchestration — save on exit, restore on next launch. |
 | `external/qemu/android/android-emu/android/snapshot/RamLoader.cpp` | Lazy / incremental RAM restore for snapshots. |
 | `external/qemu/android/android-emu/android/snapshot/Compressor.cpp` | Snapshot RAM compression. |
+| `hardware/google/aemu/protos/services/snapshot/snapshot.proto` | Defines the `emulator_snapshot::Snapshot` metadata schema stored in `snapshot.pb`. |
 | `external/qemu/android/emu/avd/src/android/avd/info.c` | Parses the AVD config and hardware ini into the runtime AVD info. |
 | `external/qemu/android/android-emu/android/console.cpp` | The legacy telnet console server; `ControlClientRec` tracks each connected client and dispatches commands. |
 | `external/qemu/android/emu/feature/src/android/featurecontrol/FeatureControl.cpp` | Runtime feature flags that gate experimental subsystems. |
@@ -141,7 +171,9 @@ A Python orchestration layer configures and builds the emulator. It drives CMake
 
 ## B.5 Control Plane: Console and gRPC
 
-The emulator exposes two control surfaces: the legacy line-oriented telnet console and a modern gRPC API. The gRPC services live under `external/qemu/android/android-grpc/` with one subdirectory per service, each split into `server/`, `client/`, and a shared `.proto`.
+The emulator exposes two control surfaces: the legacy line-oriented telnet console and a modern gRPC API. The
+gRPC services live under `external/qemu/android/android-grpc/` with one subdirectory per service, each split
+into `server/`, `client/`, and a shared `.proto`.
 
 | File / Directory | Purpose |
 |---|---|
@@ -160,7 +192,10 @@ The emulator exposes two control surfaces: the legacy line-oriented telnet conso
 
 ## B.6 Graphics: gfxstream and Guest Drivers
 
-Graphics is the largest single subsystem. On the host, `hardware/google/gfxstream/host/` decodes the GL/Vulkan command stream. It replays the stream against the real host GPU through a `FrameBuffer` and per-thread `RenderThread`. In the guest, `device/generic/goldfish-opengl/` encodes the application's GL/Vulkan calls into that stream.
+Graphics is the largest single subsystem. On the host, `hardware/google/gfxstream/host/` decodes the GL/Vulkan
+command stream. It replays the stream against the real host GPU through a `FrameBuffer` and per-thread
+`RenderThread`. In the guest, `device/generic/goldfish-opengl/` encodes the application's GL/Vulkan calls into
+that stream.
 
 | File / Directory | Purpose |
 |---|---|
@@ -171,7 +206,8 @@ Graphics is the largest single subsystem. On the host, `hardware/google/gfxstrea
 | `hardware/google/gfxstream/host/render_thread.h` | Declares the per-guest-connection `RenderThread` that decodes one command stream. |
 | `hardware/google/gfxstream/host/color_buffer.cpp` | Host-side color buffer abstraction shared between GL and Vulkan backends. |
 | `hardware/google/gfxstream/host/gl/` | The OpenGL ES host backend (dispatch tables, GL color buffers, GL compositor). |
-| `hardware/google/gfxstream/host/hwc2.cpp` | Host implementation of HWComposer-2 surface composition. |
+| `hardware/google/gfxstream/host/common/hwc2.cpp` | Host helpers converting HWC2 compose requests into `FlatComposeRequest`. |
+| `hardware/google/gfxstream/host/common/include/gfxstream/host/post_worker.h` | `PostWorker` interface for off-thread frame posting and composition (`gl/post_worker_gl.cpp` and `vulkan/post_worker_vk.cpp`). |
 | `hardware/google/gfxstream/codegen/` | The `generic-apigen` code generator and per-API specs (gles1, gles2, renderControl) that produce the encoder/decoder. |
 | `device/generic/goldfish-opengl/system/` | The guest GPU driver stack: GLES encoders, gralloc, and the HWC3 composer. |
 | `device/generic/goldfish-opengl/system/hwc3/ComposerClient.cpp` | Guest HWComposer-3 client that hands frames to the host compositor. |
@@ -182,7 +218,9 @@ Graphics is the largest single subsystem. On the host, `hardware/google/gfxstrea
 
 ## B.7 Media: Camera, Audio, and Recording
 
-Media support spans capture (camera, microphone), playback, and screen recording. The host camera service can bridge a real webcam, a fake animated scene, or a virtual scene rendered through gfxstream. Screen recording uses an FFmpeg-based pipeline.
+Media support spans capture (camera, microphone), playback, and screen recording. The host camera service can
+bridge a real webcam, a fake animated scene, or a virtual scene rendered through gfxstream. Screen recording
+uses an FFmpeg-based pipeline.
 
 | File / Directory | Purpose |
 |---|---|
@@ -199,7 +237,9 @@ Media support spans capture (camera, microphone), playback, and screen recording
 
 ## B.8 Connectivity: Networking, Bluetooth, and Telephony
 
-Connectivity covers the guest's network stack, its radios (Wi-Fi, Bluetooth, cellular), and GPS. The emulator increasingly delegates radio behavior to `netsim` for Wi-Fi, BLE, and UWB. Netsim embeds rootcanal as its Bluetooth controller model. Also, `rootcanal` backs the gRPC `EmulatedBluetoothService` directly.
+Connectivity covers the guest's network stack, its radios (Wi-Fi, Bluetooth, cellular), and GPS. The emulator
+increasingly delegates radio behavior to `netsim` for Wi-Fi, BLE, and UWB. Netsim embeds rootcanal as its
+Bluetooth controller model. Also, `rootcanal` backs the gRPC `EmulatedBluetoothService` directly.
 
 | File / Directory | Purpose |
 |---|---|
@@ -207,8 +247,8 @@ Connectivity covers the guest's network stack, its radios (Wi-Fi, Bluetooth, cel
 | `external/qemu/android/android-emu/android/network/wifi.cpp` | Host-side Wi-Fi emulation entry. |
 | `external/qemu/android-qemu2-glue/emulation/VirtioWifiForwarder.cpp` | Forwards virtio-wifi frames between the guest and the host / netsim. |
 | `external/qemu/android-qemu2-glue/net-android.cpp` | Bridges QEMU's net backends to the emulator's network control. |
-| `tools/netsim/rust/daemon/src/lib.rs` | The netsim daemon — the radio backplane that simulates Wi-Fi, BLE, and UWB across devices. |
-| `tools/netsim/rust/cli/bin/netsim.rs` | The `netsim` command-line client binary. |
+| `tools/netsim/src/daemon/src/lib.rs` | The netsim daemon crate (`NetsimDaemon` in `netsimd.rs`) — the radio backplane that simulates Wi-Fi, BLE, UWB, NFC, and cellular across devices. |
+| `tools/netsim/src/cli/src/main.rs` | The `netsim` command-line client binary. |
 | `tools/netsim/proto/` | The netsim gRPC / protobuf contracts shared by daemon and clients. |
 | `external/qemu/android/bluetooth/nimble_bridge/` | Bridges the guest Bluetooth stack to the host. |
 | `tools/rootcanal/model/controller/` | The rootcanal virtual Bluetooth controller (link layer and HCI state machine). |
@@ -221,7 +261,9 @@ Connectivity covers the guest's network stack, its radios (Wi-Fi, Bluetooth, cel
 
 ## B.9 UI and Streaming
 
-The host UI is a Qt application split into reusable modules under `external/qemu/android/android-ui/modules/`. The same emulator can also run headless and stream its display over WebRTC for the embedded (Android Studio / web) experience.
+The host UI is a Qt application split into reusable modules under `external/qemu/android/android-ui/modules/`.
+The same emulator can also run headless and stream its display over WebRTC for the embedded (Android Studio /
+web) experience.
 
 | File / Directory | Purpose |
 |---|---|
@@ -239,7 +281,9 @@ The host UI is a Qt application split into reusable modules under `external/qemu
 
 ## B.10 Guest Integration
 
-A handful of host files exist purely to set up the guest environment. They cover the kernel command line, boot config, ramdisk hardware properties, and the goldfish/ranchu hardware contract. These files determine what the guest sees at boot.
+A handful of host files exist purely to set up the guest environment. They cover the kernel command line, boot
+config, ramdisk hardware properties, and the goldfish/ranchu hardware contract. These files determine what the
+guest sees at boot.
 
 | File / Directory | Purpose |
 |---|---|
@@ -255,7 +299,9 @@ A handful of host files exist purely to set up the guest environment. They cover
 
 ## B.11 Cuttlefish
 
-Cuttlefish is a separate virtual device under `device/google/cuttlefish/`. Instead of QEMU it runs Android on crosvm. A family of host launcher binaries orchestrates it. `assemble_cvd` prepares disks and configs, `run_cvd` starts the per-instance processes, and `secure_env` provides the trusted-execution backends.
+Cuttlefish is a separate virtual device under `device/google/cuttlefish/`. Instead of QEMU it runs Android on
+crosvm. A family of host launcher binaries coordinates it. `assemble_cvd` prepares disks and configs,
+`run_cvd` starts the per-instance processes, and `secure_env` provides the trusted-execution backends.
 
 | File / Directory | Purpose |
 |---|---|
@@ -275,7 +321,9 @@ Cuttlefish is a separate virtual device under `device/google/cuttlefish/`. Inste
 
 ## B.12 Shared Host Libraries
 
-Both the QEMU emulator and gfxstream depend on `hardware/google/aemu/`. Its `base/` directory is the portable utility layer (strings, files, threads, sockets). The `host-common/` directory holds the cross-component contracts. These are feature control, the `AndroidPipe` base, logging, and the graphics-agent factory.
+Both the QEMU emulator and gfxstream depend on `hardware/google/aemu/`. Its `base/` directory is the portable
+utility layer (strings, files, threads, sockets). The `host-common/` directory holds the cross-component
+contracts. These are feature control, the `AndroidPipe` base, logging, and the graphics-agent factory.
 
 | File / Directory | Purpose |
 |---|---|
@@ -293,7 +341,9 @@ Both the QEMU emulator and gfxstream depend on `hardware/google/aemu/`. Its `bas
 
 ## B.13 Infrastructure: Testing and Debugging
 
-Tests live next to the code they exercise: any file named `*_unittest.cpp` is a host unit test built into the same CMake target tree. Cross-cutting test, tracing, and crash-reporting machinery lives in dedicated subdirectories.
+Tests live next to the code they exercise: any file named `*_unittest.cpp` is a host unit test built into the
+same CMake target tree. Cross-cutting test, tracing, and crash-reporting machinery lives in dedicated
+subdirectories.
 
 | File / Directory | Purpose |
 |---|---|
@@ -310,7 +360,8 @@ Tests live next to the code they exercise: any file named `*_unittest.cpp` is a 
 
 ## B.14 Quick Index by Question
 
-The table below maps the kinds of questions readers ask to the first file to open. It is a starting point, not the whole answer. Every path resolves to a real file that the relevant chapter discusses in depth.
+The table below maps the kinds of questions readers ask to the first file to open. It is a starting point, not
+the whole answer. Every path resolves to a real file that the relevant chapter discusses in depth.
 
 | If you are asking… | Start here |
 |---|---|
@@ -321,6 +372,6 @@ The table below maps the kinds of questions readers ask to the first file to ope
 | How does the guest encode GL/Vulkan? | `device/generic/goldfish-opengl/system/` |
 | How do snapshots and Quickboot work? | `external/qemu/android/android-emu/android/snapshot/Quickboot.cpp` |
 | How does the gRPC control API work? | `external/qemu/android/android-grpc/services/emulator-controller/server/src/android/emulation/control/EmulatorService.cpp` |
-| How are radios simulated? | `tools/netsim/rust/daemon/src/lib.rs` and `tools/rootcanal/model/controller/` |
+| How are radios simulated? | `tools/netsim/src/daemon/src/lib.rs` and `tools/rootcanal/model/controller/` |
 | How does Cuttlefish launch? | `device/google/cuttlefish/host/commands/assemble_cvd/assemble_cvd.cc` then `device/google/cuttlefish/host/commands/run_cvd/main.cc` |
 | Where is the build orchestrated? | `external/qemu/android/build/python/aemu/tasks/configure.py` and `external/qemu/CMakeLists.txt` |

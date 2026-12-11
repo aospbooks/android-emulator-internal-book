@@ -1,18 +1,30 @@
 # Chapter 28: Debugging, Tracing, and Crash Reporting
 
-When an emulator session misbehaves, the engineer needs to know what the host process was doing the instant it went wrong. The engineer needs to know which subsystem was logging and what the graphics stack was feeding the GPU. The engineer also needs to know where the wall-clock time went. If the process died, the engineer needs to see what the call stacks looked like.
+When an emulator session misbehaves, the engineer needs to know what the host process was doing the instant it
+went wrong. The engineer needs to know which subsystem was logging and what the graphics stack was feeding the
+GPU. The engineer also needs to know where the wall-clock time went. If the process died, the engineer needs
+to see what the call stacks looked like.
 
-The emulator ships an entire diagnostics layer for exactly this. It is a layered stack. The first layer is a verbose-logging facility gated by a 64-bit tag mask. The second is a Crashpad out-of-process crash handler that writes minidumps with attached annotations. The third is a Breakpad-based minidump processor that symbolizes those dumps offline.
+The emulator ships an entire diagnostics layer for exactly this. It is a layered stack. The first layer is a
+verbose-logging facility gated by a 64-bit tag mask. The second is a Crashpad out-of-process crash handler
+that writes minidumps with attached annotations. The third is a Breakpad-based minidump processor that
+symbolizes those dumps offline.
 
-The fourth is a Perfetto in-process tracing backend that the graphics pipeline writes into. The last is a set of environment switches that turn on Vulkan validation and gfxstream verbosity.
+The fourth is a Perfetto in-process tracing backend that the graphics pipeline writes into. The last is a set
+of environment switches that turn on Vulkan validation and gfxstream verbosity.
 
-This chapter walks the diagnostic surfaces from the cheapest to the most invasive. The cheapest is a log line you flip on with a flag. The most invasive is a fatal crash that snapshots the whole process. Each surface is grounded in the source that implements it. This way, when you read "set `GFXSTREAM_LOG_LEVEL=verbose`", you can also see the `getenv` call that consumes it.
+This chapter walks the diagnostic surfaces from the cheapest to the most invasive. The cheapest is a log line
+you flip on with a flag. The most invasive is a fatal crash that snapshots the whole process. Each surface is
+grounded in the source that implements it. This way, when you read "set `GFXSTREAM_LOG_LEVEL=verbose`", you
+can also see the `getenv` call that consumes it.
 
 ---
 
 ## 28.1 The Verbose Logging Facility
 
-The emulator's logging core lives in the shared `aemu` base library, not in QEMU proper. Six severities are defined as a plain C enum so both C and C++ translation units can use them. The enum runs negative-to-positive so that a single integer comparison decides whether a message is emitted.
+The emulator's logging core lives in the shared `aemu` base library, not in QEMU proper. Six severities are
+defined as a plain C enum so both C and C++ translation units can use them. The enum runs negative-to-positive
+so that a single integer comparison decides whether a message is emitted.
 
 ```c
 // Source: hardware/google/aemu/base/include/aemu/base/logging/LogSeverity.h
@@ -27,7 +39,11 @@ typedef enum LogSeverity {
 } LogSeverity;
 ```
 
-The familiar `dprint`, `dinfo`, `dwarning`, and `derror` macros are thin wrappers that compare the message severity against the process-wide minimum before formatting anything. The comparison short-circuits before the variadic arguments are evaluated, so a disabled `dprint` costs one integer compare. `dfatal` is the exception: it expands unconditionally to `EMULOG(EMULATOR_LOG_FATAL, ...)` with no guard, because a fatal message must never be suppressed:
+The familiar `dprint`, `dinfo`, `dwarning`, and `derror` macros are thin wrappers that compare the message
+severity against the process-wide minimum before formatting anything. The comparison short-circuits before the
+variadic arguments are evaluated, so a disabled `dprint` costs one integer compare. `dfatal` is the exception:
+it expands unconditionally to `EMULOG(EMULATOR_LOG_FATAL, ...)` with no guard, because a fatal message must
+never be suppressed:
 
 ```c
 // Source: hardware/google/aemu/base/include/aemu/base/logging/CLog.h
@@ -37,11 +53,18 @@ The familiar `dprint`, `dinfo`, `dwarning`, and `derror` macros are thin wrapper
     }
 ```
 
-`EMULOG` expands to `__emu_log_print`, which carries the source `__FILE__` and `__LINE__` so the detailed formatter can print where a line came from. The C++ side adds stream-style `LOG()` and `VLOG()` macros in `Log.h`, but they funnel into the same severity gate.
+`EMULOG` expands to `__emu_log_print`, which carries the source `__FILE__` and `__LINE__` so the detailed
+formatter can print where a line came from. The C++ side adds stream-style `LOG()` and `VLOG()` macros in
+`Log.h`, but they funnel into the same severity gate.
 
 ### 28.1.1 Severity versus the minimum level
 
-There are two independent knobs, each backed by its own global in a separate translation unit. `getMinLogLevel()` / `setMinLogLevel()` set the floor: anything below the floor is dropped. They read and write `gMinLogLevel`, defined alongside them in `Log.cpp`. `severity()` / `setSeverity()` track the current default, which lives in the separate `android_log_severity` global in `LogConfiguration.cpp`. The two are distinct: `base_enable_verbose_logs()` has to update both `setMinLogLevel(...)` and `android_log_severity` independently.
+There are two independent knobs, each backed by its own global in a separate translation unit.
+`getMinLogLevel()` / `setMinLogLevel()` set the floor: anything below the floor is dropped. They read and
+write `gMinLogLevel`, defined alongside them in `Log.cpp`. `severity()` / `setSeverity()` track the current
+default, which lives in the separate `android_log_severity` global in `LogConfiguration.cpp`. The two are
+distinct: `base_enable_verbose_logs()` has to update both `setMinLogLevel(...)` and `android_log_severity`
+independently.
 
 ```cpp
 // Source: external/qemu/android/emu/base/logging/src/android/base/logging/LogConfiguration.cpp
@@ -49,7 +72,9 @@ uint64_t android_verbose = 0;
 LogSeverity android_log_severity = EMULATOR_LOG_INFO;
 ```
 
-The default floor is `EMULATOR_LOG_INFO`, which is why an unconfigured emulator prints info, warning, error, and fatal lines but suppresses debug and verbose. Turning on verbose mode lowers the floor to `EMULATOR_LOG_DEBUG` and, on the absl side, lowers absl's own minimum to `-2`:
+The default floor is `EMULATOR_LOG_INFO`, which is why an unconfigured emulator prints info, warning, error,
+and fatal lines but suppresses debug and verbose. Turning on verbose mode lowers the floor to
+`EMULATOR_LOG_DEBUG` and, on the absl side, lowers absl's own minimum to `-2`:
 
 ```cpp
 // Source: external/qemu/android/emu/base/logging/src/android/base/logging/LogConfiguration.cpp
@@ -62,7 +87,8 @@ void base_enable_verbose_logs() {
 
 ### 28.1.2 Log formatters
 
-How a line looks on screen is decoupled from whether it is emitted. `LogFormatter.h` declares four formatters with increasing detail.
+How a line looks on screen is decoupled from whether it is emitted. `LogFormatter.h` declares four formatters
+with increasing detail.
 
 The formatters available are these four:
 
@@ -71,7 +97,8 @@ The formatters available are these four:
 - `VerboseLogFormatter`, which adds thread id and `File:Line` location
 - `GoogleLogFormatter`, which uses Google's standard logging prefix so external tools can parse it
 
-There is also a `NoDuplicateLinesFormatter` wrapper that collapses repeated lines into an occurrence count. The launcher picks a formatter through a flags bitmask, described in section 28.2.2.
+There is also a `NoDuplicateLinesFormatter` wrapper that collapses repeated lines into an occurrence count.
+The launcher picks a formatter through a flags bitmask, described in section 28.2.2.
 
 ### 28.1.3 The severity gate
 
@@ -92,7 +119,9 @@ flowchart TD
 
 ## 28.2 Log Categories and the Verbose Tag Mask
 
-Severity answers "how important", but the emulator also answers "which subsystem" through a tag system. Every category is one entry in a single macro list. This `VERBOSE_TAG_LIST` is the canonical inventory of debuggable subsystems.
+Severity answers "how important", but the emulator also answers "which subsystem" through a tag system. Every
+category is one entry in a single macro list. This `VERBOSE_TAG_LIST` is the canonical inventory of debuggable
+subsystems.
 
 ```c
 // Source: external/qemu/android/android-emu-base/android/utils/debug.h
@@ -106,7 +135,8 @@ Severity answers "how important", but the emulator also answers "which subsystem
     _VERBOSE_TAG(grpc, "Log grpc calls.")
 ```
 
-The same list is re-expanded twice through token-pasting tricks. In `LogTags.h` it becomes an enum where each tag is a bit index:
+The same list is re-expanded twice through token-pasting tricks. In `LogTags.h` it becomes an enum where each
+tag is a bit index:
 
 ```c
 // Source: hardware/google/aemu/base/include/aemu/base/logging/LogTags.h
@@ -116,7 +146,8 @@ typedef enum {
 } VerboseTag;
 ```
 
-The mask itself is the `android_verbose` global from the previous section. Enabling and checking a tag are pure bit operations:
+The mask itself is the `android_verbose` global from the previous section. Enabling and checking a tag are
+pure bit operations:
 
 ```cpp
 // Source: external/qemu/android/emu/base/logging/src/android/base/logging/LogConfiguration.cpp
@@ -129,11 +160,14 @@ extern "C" void verbose_enable(uint64_t tag) {
 }
 ```
 
-Because the mask is a single `uint64_t`, there can be at most 64 tags, and `VERBOSE_MAX` is the count guard. The `VERBOSE_PRINT(tag, ...)` macro combines the tag check with `dprint`. As a result, a tagged log line is emitted only when both the severity floor and the specific bit are open.
+Because the mask is a single `uint64_t`, there can be at most 64 tags, and `VERBOSE_MAX` is the count guard.
+The `VERBOSE_PRINT(tag, ...)` macro combines the tag check with `dprint`. A tagged log line prints only when
+both the severity floor and the specific tag bit are enabled.
 
 ### 28.2.1 Parsing the command line into the mask
 
-The same `VERBOSE_TAG_LIST` is expanded a third time to build a name-to-flag table the command-line parser walks:
+The same `VERBOSE_TAG_LIST` is expanded a third time to build a name-to-flag table the command-line parser
+walks:
 
 ```cpp
 // Source: external/qemu/android/emu/cmdline/src/android/cmdline-option.cpp
@@ -145,7 +179,9 @@ debug_tags[] = {
 };
 ```
 
-When you pass `-debug snapshot,gles`, the parser splits on commas, looks each token up in `debug_tags`, and ORs the corresponding bit into the mask. The special token `all` is handled before the table lookup and flips every bit at once. A leading `-` or `no-` prefix clears bits and does not set them:
+When you pass `-debug snapshot,gles`, the parser splits on commas, looks each token up in `debug_tags`, and
+ORs the corresponding bit into the mask. The special token `all` is handled before the table lookup and flips
+every bit at once. A leading `-` or `no-` prefix clears bits and does not set them:
 
 ```cpp
 // Source: external/qemu/android/emu/cmdline/src/android/cmdline-option.cpp
@@ -161,7 +197,8 @@ if (is_tag_equal(x, y, "all")) {
 }
 ```
 
-The same parser is reachable from the environment. `parse_env_debug_tags()` reads `ANDROID_DEBUG` and feeds it through the identical code path, so `ANDROID_DEBUG=snapshot` behaves like `-debug snapshot`:
+The same parser is reachable from the environment. `parse_env_debug_tags()` reads `ANDROID_DEBUG` and feeds it
+through the identical code path, so `ANDROID_DEBUG=snapshot` behaves like `-debug snapshot`:
 
 ```cpp
 // Source: external/qemu/android/emu/cmdline/src/android/cmdline-option.cpp
@@ -175,7 +212,11 @@ void parse_env_debug_tags( void ) {
 
 ### 28.2.2 Launcher flags versus emulator flags
 
-There is a subtlety worth knowing: the `emulator` binary you invoke is a launcher that re-execs the real `qemu-system-*` engine. The launcher parses a handful of options itself before handing the rest over. In `main-emulator.cpp` the launcher treats `-verbose`, `-debug-all`, and `-debug-init` as synonyms that enable verbose logs. It also recognizes `-debug all`/`-debug init`. It maps `-log-detailed`, `-debug-time`, and `-log-nofilter` onto logging flags:
+There is a subtlety worth knowing: the `emulator` binary you invoke is a launcher that re-execs the real
+`qemu-system-*` engine. The launcher parses a handful of options itself before handing the rest over. In
+`main-emulator.cpp` the launcher treats `-verbose`, `-debug-all`, and `-debug-init` as synonyms that enable
+verbose logs. It also recognizes `-debug all`/`-debug init`. It maps `-log-detailed`, `-debug-time`, and
+`-log-nofilter` onto logging flags:
 
 ```cpp
 // Source: external/qemu/android/emulator/main-emulator.cpp
@@ -188,7 +229,11 @@ if (!strcmp(opt, "-debug-time")) {
 }
 ```
 
-After the loop, the launcher calls `base_configure_logs(logFlags)` once. That function reads `kLogEnableVerbose`, which `-log-detailed` or `-debug-log` sets. It uses the flag to enable the verbose formatter on `ColorLogSink`. This formatter adds a timestamp, thread id, and file:line prefix to every line. `kLogEnableTime` (set by `-debug-time`) is defined in the `LoggingFlags` enum. However, `base_configure_logs` does not currently handle it, so `-debug-time` has no effect on the output format.
+After the loop, the launcher calls `base_configure_logs(logFlags)` once. That function reads
+`kLogEnableVerbose`, which `-log-detailed` or `-debug-log` sets. It uses the flag to enable the verbose
+formatter on `ColorLogSink`. This formatter adds a timestamp, thread id, and file:line prefix to every line.
+`kLogEnableTime` (set by `-debug-time`) is defined in the `LoggingFlags` enum. However, `base_configure_logs`
+does not currently handle it, so `-debug-time` has no effect on the output format.
 
 ### 28.2.3 From tag string to enabled bit
 
@@ -210,13 +255,20 @@ flowchart TD
 
 ## 28.3 The Crash Reporting Architecture
 
-When the emulator dies unexpectedly, the goal is to capture a minidump of the failing process. The goal also includes a bundle of context (command line, environment, recent errors). The goal is also to ship it to a collection server, with the user's consent. The implementation lives under `external/qemu/android/emu/crashreport/` and is built on Crashpad, with Breakpad retained only for offline minidump processing.
+When the emulator dies unexpectedly, the goal is to capture a minidump of the failing process. The goal also
+includes a bundle of context (command line, environment, recent errors). The goal is also to ship it to a
+collection server, with the user's consent. The implementation lives under
+`external/qemu/android/emu/crashreport/` and is built on Crashpad, with Breakpad retained only for offline
+minidump processing.
 
-The design is deliberately out-of-process. A separate `crashpad_handler` executable is launched at startup and monitors the emulator. If the emulator faults, the handler — which is itself healthy — writes the minidump. This survives situations where the crashing process's own address space is too corrupted to run dump code.
+The design is deliberately out-of-process. A separate `crashpad_handler` executable is launched at startup and
+monitors the emulator. If the emulator faults, the healthy handler process writes the minidump. This survives
+situations where the crashing process's own address space is too corrupted to run dump code.
 
 ### 28.3.1 Starting the handler
 
-`CrashSystem::initialize()` finds the bundled `crashpad_handler` binary, decides where the crash database lives, and starts the handler with a fixed annotation set and the collection URL.
+`CrashSystem::initialize()` finds the bundled `crashpad_handler` binary, decides where the crash database
+lives, and starts the handler with a fixed annotation set and the collection URL.
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashSytemInit.cpp
@@ -234,9 +286,12 @@ bool active = mClient->StartHandler(
        std::move(args) , true, false);
 ```
 
-Two details matter here. First, the collection URL differs between release and debug builds — release uploads to the production endpoint, debug builds to a staging endpoint — selected by `NDEBUG`. Second, uploads are explicitly disabled right after initialization with `SetUploadsEnabled(false)`; nothing leaves the machine until consent is granted later.
+Two details matter here. First, `NDEBUG` selects between the production collection endpoint for release builds
+and a staging endpoint for debug builds. Second, uploads are explicitly disabled right after initialization
+with `SetUploadsEnabled(false)`; nothing leaves the machine until consent is granted later.
 
-The database path can be overridden by the `ANDROID_EMU_CRASH_REPORTING_DATABASE` environment variable; otherwise it defaults to a version-stamped directory under the temp dir, named `emu-crash-<version>.db`:
+The database path can be overridden by the `ANDROID_EMU_CRASH_REPORTING_DATABASE` environment variable;
+otherwise it defaults to a version-stamped directory under the temp dir, named `emu-crash-<version>.db`:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashReporter.cpp
@@ -244,7 +299,9 @@ const constexpr char kCrashpadDatabase[] =
         "emu-crash-" EMULATOR_VERSION_STRING_SHORT ".db";
 ```
 
-Crash reporting can be turned off entirely. `crashhandler_init` honors `-crash-report-mode disabled` on the command line and the equivalent environment switch read by `getEnableCrashReporting()`, returning early before any handler is launched.
+Crash reporting can be turned off entirely. `crashhandler_init` honors `-crash-report-mode disabled` on the
+command line and the equivalent environment switch read by `getEnableCrashReporting()`, returning early before
+any handler is launched.
 
 ### 28.3.2 The crash reporting pipeline
 
@@ -270,7 +327,9 @@ flowchart TD
 
 ### 28.3.3 What gets attached
 
-`crashhandler_init` runs early in startup and bundles context into the report. It deliberately skips the first command-line argument. This argument is the path to the qemu binary, which would leak a local path. It only attaches environment variables whose names start with an allow-listed prefix:
+`crashhandler_init` runs early in startup and bundles context into the report. It deliberately skips the first
+command-line argument. This argument is the path to the qemu binary, which would leak a local path. It only
+attaches environment variables whose names start with an allow-listed prefix:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashSytemInit.cpp
@@ -286,21 +345,28 @@ const std::vector<std::string_view> envExcludes = {
 };
 ```
 
-The exclude list strips the variables that hold local filesystem paths. This is the privacy boundary: graphics and emulator-feature variables go into the report, path-bearing ones do not.
+The exclude list strips the variables that hold local filesystem paths. This is the privacy boundary: graphics
+and emulator-feature variables go into the report, path-bearing ones do not.
 
 ---
 
 ## 28.4 Annotations: Carrying Context Into the Dump
 
-A minidump alone is a register and memory snapshot. The emulator enriches it with named string annotations through a C API exported from `CrashReporter.cpp`. The header `crash-handler.h` is the public surface; most code uses one of three entry points.
+A minidump alone is a register and memory snapshot. The emulator enriches it with named string annotations
+through a C API exported from `CrashReporter.cpp`. The header `crash-handler.h` is the public surface; most
+code uses one of three entry points.
 
 The three crash-annotation primitives are these:
 
-- `crashhandler_add_string(name, string)`, which attaches a named string that appears in the minidump as `name : string`
+- `crashhandler_add_string(name, string)`, which attaches a named string that appears in the minidump as
+  `name : string`
 - `crashhandler_append_message(message)`, which appends to a rolling internal message buffer without crashing
-- `crashhandler_copy_attachment(destination, source)`, which reads a file and attaches its contents under a name
+- `crashhandler_copy_attachment(destination, source)`, which reads a file and attaches its contents under a
+  name
 
-The interesting part is how the storage is bucketed. Crashpad annotations are fixed-size at compile time, so `attachData` rounds the data length up to the next power of two. Then it picks a `SimpleStringAnnotation<N>` template instantiation accordingly. The cap is 16 KiB:
+The interesting part is how the storage is bucketed. Crashpad annotations are fixed-size at compile time, so
+`attachData` rounds the data length up to the next power of two. Then it picks a `SimpleStringAnnotation<N>`
+template instantiation accordingly. The cap is 16 KiB:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashReporter.cpp
@@ -316,7 +382,8 @@ if (shift >= 13) {
 }
 ```
 
-`SimpleStringAnnotation<MaxSize>` is a Crashpad `Annotation` subclass that reserves the buffer inline and `memcpy`s the truncated data in. The name is what shows up in the dump:
+`SimpleStringAnnotation<MaxSize>` is a Crashpad `Annotation` subclass that reserves the buffer inline and
+`memcpy`s the truncated data in. The name is what shows up in the dump:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/include/android/crashreport/SimpleStringAnnotation.h
@@ -332,7 +399,9 @@ SimpleStringAnnotation(std::string name, std::string msg)
 
 ### 28.4.1 Capturing error logs into the dump
 
-There is a bridge between logging and crash reporting. `CrashpadLogSink` is registered as an absl log sink at crash-system init time. It ignores info and warning lines, but error and fatal lines are streamed into an annotation buffer named `ERRLOG`:
+There is a bridge between logging and crash reporting. `CrashpadLogSink` is registered as an absl log sink at
+crash-system init time. It ignores info and warning lines, but error and fatal lines are streamed into an
+annotation buffer named `ERRLOG`:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashpadLogSink.cpp
@@ -348,11 +417,15 @@ switch (entry.log_severity()) {
 }
 ```
 
-The last error messages the emulator logged before it died are automatically present in the minidump. Each `derror` call site needs no extra wiring. The sink is registered exactly once, guarded by an atomic exchange.
+The last error messages the emulator logged before it died are automatically present in the minidump. Each
+`derror` call site needs no extra wiring. The sink is registered exactly once, guarded by an atomic exchange.
 
 ### 28.4.2 Provoking a crash on purpose
 
-When the code detects an unrecoverable internal error, it calls `crashhandler_die`. This is not a polite shutdown — the goal is to produce a minidump at the exact fault point. `GenerateDumpAndDie` first unblocks the fatal signals (otherwise the handler never sees them), attaches the final message, then deliberately dereferences a null pointer:
+When the code detects an unrecoverable internal error, it calls `crashhandler_die`. This is not a polite
+shutdown — the goal is to produce a minidump at the exact fault point. `GenerateDumpAndDie` first unblocks the
+fatal signals (otherwise the handler never sees them), attaches the final message, then deliberately
+dereferences a null pointer:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashReporter.cpp
@@ -369,13 +442,19 @@ void CrashReporter::GenerateDumpAndDie(const char* message) {
 }
 ```
 
-The comment in the source explains the reasoning. Breakpad does not catch `abort()` on Windows (the comment predates the migration to Crashpad). An explicit store can be optimized out. A request for a dump followed by a later exit leaves a window where a real crash could land in the middle. The double-`volatile` store defeats the optimizer. `enableSignalTermination()` itself unblocks `SIGSEGV`, `SIGABRT`, `SIGFPE`, and the rest so the handler can observe the fault.
+The comment in the source explains the reasoning. Breakpad does not catch `abort()` on Windows (the comment
+predates the migration to Crashpad). An explicit store can be optimized out. A request for a dump followed by
+a later exit leaves a window where a real crash could land in the middle. The double-`volatile` store defeats
+the optimizer. `enableSignalTermination()` itself unblocks `SIGSEGV`, `SIGABRT`, `SIGFPE`, and the rest so the
+handler can observe the fault.
 
 ---
 
 ## 28.5 Hang Detection
 
-A frozen emulator that never crashes is worse than one that does — there is no dump. The `HangDetector` converts a hang into a crash so the diagnostics layer can capture it. It watches a set of message loops (`Looper`s) and, separately, a set of boolean predicates.
+A frozen emulator that never crashes is worse than one that does — there is no dump. The `HangDetector`
+converts a hang into a crash so the diagnostics layer can capture it. It watches a set of message loops
+(`Looper`s) and, separately, a set of boolean predicates.
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/include/android/crashreport/HangDetector.h
@@ -386,7 +465,10 @@ void addWatchedLooper(
         std::chrono::milliseconds taskTimeout = std::chrono::seconds(15));
 ```
 
-The mechanism: for each watched looper, the detector posts a trivial task. A dedicated worker thread wakes every few seconds and checks whether the posted task has completed. The thread is separate so it cannot itself hang on whatever froze the loopers. The default timing wakes the loop every 5 seconds and treats a task as hung after 15:
+The mechanism: for each watched looper, the detector posts a trivial task. A dedicated worker thread wakes
+every few seconds and checks whether the posted task has completed. The thread is separate so it cannot itself
+hang on whatever froze the loopers. The default timing wakes the loop every 5 seconds and treats a task as
+hung after 15:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/include/android/crashreport/HangDetector.h
@@ -396,7 +478,9 @@ static constexpr Timing defaultTiming() {
 }
 ```
 
-A looper is only declared hung after the check fails twice in a row; `LooperWatcher::kMaxHangCount` is 2 in the implementation. When the `CrashReporter` builds its detector, the callback is wired straight to the fatal path, so a confirmed hang becomes a minidump:
+A looper is only declared hung after the check fails twice in a row; `LooperWatcher::kMaxHangCount` is 2 in
+the implementation. When the `CrashReporter` builds its detector, the callback is wired straight to the fatal
+path, so a confirmed hang becomes a minidump:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashReporter.cpp
@@ -405,11 +489,14 @@ mHangDetector = std::make_unique<HangDetector>([](auto message) {
 });
 ```
 
-The detector is paused during early startup (`hangDetector().pause(true)` in `crashhandler_init`) so that loopers which have not started yet are not flagged as hung.
+The detector is paused during early startup (`hangDetector().pause(true)` in `crashhandler_init`) so that
+loopers which have not started yet are not flagged as hung.
 
 ### 28.5.1 Timeout monitors
 
-A lighter-weight cousin lives in `detectors/TimeoutMonitor.h`. `TimeoutMonitor` runs a callback if a scope is not exited within a deadline; `CrashOnTimeout` specializes that callback to `crashhandler_die`. This is used to guard individual operations that must complete promptly:
+A lighter-weight cousin lives in `detectors/TimeoutMonitor.h`. `TimeoutMonitor` runs a callback if a scope is
+not exited within a deadline; `CrashOnTimeout` specializes that callback to `crashhandler_die`. It guards
+individual operations that must complete promptly:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/include/android/crashreport/detectors/TimeoutMonitor.h
@@ -447,7 +534,8 @@ sequenceDiagram
 
 ## 28.6 Consent and Upload
 
-The crash database accumulates minidumps locally. Whether any of them is uploaded is decided by a `CrashConsent` provider. The interface defines three consent states and three per-report actions:
+The crash database accumulates minidumps locally. Whether any of them is uploaded is decided by a
+`CrashConsent` provider. The interface defines three consent states and three per-report actions:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/include/android/crashreport/CrashConsent.h
@@ -459,9 +547,13 @@ enum class ReportAction {
 };
 ```
 
-Different builds link different providers — there is a `CrashConsentAlways`, a `CrashConsentNever`, a `CrashConsentNoUi`, and a Qt-dialog `CrashConsentUi`. The build chooses which one via the `consentProvider()` factory. The `-crash-report-mode` command-line option (`disabled`, `never`, `always`, `ask`) overrides the default at runtime.
+Different builds link different providers — there is a `CrashConsentAlways`, a `CrashConsentNever`, a
+`CrashConsentNoUi`, and a Qt-dialog `CrashConsentUi`. The build chooses which one via the `consentProvider()`
+factory. The `-crash-report-mode` command-line option (`disabled`, `never`, `always`, `ask`) overrides the
+default at runtime.
 
-`uploadEntries()` is the driver. It enumerates completed and pending reports, asks the consent provider about each one, and dispatches based on the returned action — upload-and-remove, remove, or keep-for-later:
+`uploadEntries()` is the driver. It enumerates completed and pending reports, asks the consent provider about
+each one, and dispatches based on the returned action — upload-and-remove, remove, or keep-for-later:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashSytemInit.cpp
@@ -485,7 +577,9 @@ switch (status) {
 }
 ```
 
-The actual upload uses an exponential backoff. `processReport` walks a fixed backoff schedule of 0, 2, 4, 8, ... up to 256 seconds, retrying while the result is `kRetry`, so a transient network failure does not lose the report:
+The actual upload uses an exponential backoff. `processReport` walks a fixed backoff schedule of 0, 2, 4, 8,
+... up to 256 seconds, retrying while the result is `kRetry`, so a transient network failure does not lose the
+report:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashSytemInit.cpp
@@ -497,7 +591,10 @@ std::vector<std::chrono::seconds> backoff{0s,  2s,  4s,   8s,  16s,
 
 ## 28.7 Offline Minidump Processing
 
-Crashpad writes the minidump and uploads it, but to read a minidump locally you need a symbolizer. This is where Breakpad re-enters: `external/google-breakpad/` is kept for its minidump processor and the `dump_syms` tools that produce symbol files from binaries. The emulator wraps both into a single command-line tool, `CrashUploadTool.cpp`, which links Crashpad's database and Breakpad's processor.
+Crashpad writes the minidump and uploads it, while reading a minidump locally requires a symbolizer. For
+offline symbolization, `external/google-breakpad/` provides the minidump processor and the `dump_syms` tools
+that produce symbol files from binaries. The emulator wraps both into a single command-line tool,
+`CrashUploadTool.cpp`, which links Crashpad's database and Breakpad's processor.
 
 The tool's options are deliberately minimal:
 
@@ -511,7 +608,8 @@ The tool's options are deliberately minimal:
 "  -s (implies -d)                         Output stack contents\n"
 ```
 
-For the `-d` path the tool builds a Breakpad `MinidumpProcessor` over a `SimpleSymbolSupplier` rooted at the given symbol directories. It reads the dump and processes it into a `ProcessState` of symbolized call stacks:
+For the `-d` path the tool builds a Breakpad `MinidumpProcessor` over a `SimpleSymbolSupplier` rooted at the
+given symbol directories. It reads the dump and processes it into a `ProcessState` of symbolized call stacks:
 
 ```cpp
 // Source: external/qemu/android/emu/crashreport/src/android/crashreport/CrashUploadTool.cpp
@@ -525,7 +623,10 @@ if (minidump_processor.Process(&dump, &process_state) !=
     google_breakpad::PROCESS_OK) { ... }
 ```
 
-If no symbol path is given, the tool falls back to the developer default `objs/build/symbols`. It prints the stacks. Then it re-opens the file as a Crashpad `ProcessSnapshotMinidump` and dumps every module's annotations as JSON. These annotations are the `command_line`, `environment_vars`, `ERRLOG`, and the rest from sections 28.3 and 28.4. So one tool gives you both the symbolized stack and the context bundle.
+If no symbol path is given, the tool falls back to the developer default `objs/build/symbols`. It prints the
+stacks. Then it re-opens the file as a Crashpad `ProcessSnapshotMinidump` and dumps every module's annotations
+as JSON. These annotations are the `command_line`, `environment_vars`, `ERRLOG`, and the rest from sections
+28.3 and 28.4. So one tool gives you both the symbolized stack and the context bundle.
 
 ### 28.7.1 The two crash libraries, divided by job
 
@@ -555,7 +656,10 @@ flowchart LR
 
 ## 28.8 Perfetto Tracing
 
-For performance debugging the emulator integrates Perfetto, Google's tracing framework. The host side does not link the entire Perfetto SDK everywhere. Instead it goes through a thin "tracing-only" shim, `external/qemu/android/third_party/perfetto-tracing-only/`, that exposes a tiny C++ surface. The base library's `Tracing.cpp` forwards to it only when `USE_PERFETTO_TRACING` is defined.
+For performance debugging the emulator integrates Perfetto, Google's tracing framework. The host side does not
+link the entire Perfetto SDK everywhere. Instead it goes through a thin "tracing-only" shim,
+`external/qemu/android/third_party/perfetto-tracing-only/`, that exposes a tiny C++ surface. The base
+library's `Tracing.cpp` forwards to it only when `USE_PERFETTO_TRACING` is defined.
 
 The public API is four calls plus a scoped helper:
 
@@ -570,7 +674,12 @@ TRACING_API void endTrace();
 #define AEMU_SCOPED_TRACE_CALL() AEMU_SCOPED_TRACE(__func__)
 ```
 
-The hot path is optimized for the common case where Perfetto has not been compiled in or initialized. `beginTrace` and `ScopedTrace` first test a cached `tracingDisabledPtr` and return immediately when that pointer is null (i.e., `initializeTracing()` was never called). An uninitialized trace point is therefore a single branch. Once `initializeTracing()` is called, `tracingDisabledPtr` is set to a non-null address and the null check no longer fires. The fast path for "initialized but no active session" is then Perfetto's own internal category-enable check inside `TRACE_EVENT_BEGIN`:
+The hot path is optimized for the common case where Perfetto has not been compiled in or initialized.
+`beginTrace` and `ScopedTrace` first test a cached `tracingDisabledPtr` and return immediately when that
+pointer is null (i.e., `initializeTracing()` was never called). An uninitialized trace point is therefore a
+single branch. Once `initializeTracing()` is called, `tracingDisabledPtr` is set to a non-null address and the
+null check no longer fires. The fast path for "initialized but no active session" is then Perfetto's own
+internal category-enable check inside `TRACE_EVENT_BEGIN`:
 
 ```cpp
 // Source: hardware/google/aemu/base/Tracing.cpp
@@ -584,7 +693,8 @@ __attribute__((always_inline)) void beginTrace(const char* name) {
 
 ### 28.8.1 The in-process backend and the trace categories
 
-The SDK-backed implementation registers Perfetto with an in-process backend and a single `gfx` category for graphics events. Trace data is buffered in-process and written to a file:
+The SDK-backed implementation registers Perfetto with an in-process backend and a single `gfx` category for
+graphics events. Trace data is buffered in-process and written to a file:
 
 ```cpp
 // Source: external/qemu/android/third_party/perfetto-tracing-only/perfetto-sdk-tracing-only.cpp
@@ -606,7 +716,8 @@ args.backends |= ::perfetto::kInProcessBackend;
 
 ### 28.8.2 Output files and the host/guest merge
 
-`enableTracing` reads three environment variables to choose output filenames, defaulting the host trace to `vmm.trace`:
+`enableTracing` reads three environment variables to choose output filenames, defaulting the host trace to
+`vmm.trace`:
 
 ```cpp
 // Source: external/qemu/android/third_party/perfetto-tracing-only/perfetto-sdk-tracing-only.cpp
@@ -615,20 +726,31 @@ const char* guestFilenameByEnv = std::getenv("VPERFETTO_GUEST_FILE");
 const char* combinedFilenameByEnv = std::getenv("VPERFETTO_COMBINED_FILE");
 ```
 
-The host trace is given a process track named `VirtualMachineMonitorProcess` and a 100 MiB buffer. The clever part is the merge. The guest also produces a Perfetto trace, so the shim can concatenate the guest and host trace files into one combined trace. The shim first waits for the guest file size to stabilize, so it does not merge a half-written file:
+The host trace is given a process track named `VirtualMachineMonitorProcess` and a 100 MiB buffer. The clever
+part is the merge. The guest also produces a Perfetto trace, so the shim can concatenate the guest and host
+trace files into one combined trace. The shim first waits for the guest file size to stabilize, so it does not
+merge a half-written file:
 
 ```cpp
 // Source: external/qemu/android/third_party/perfetto-tracing-only/perfetto-sdk-tracing-only.cpp
 combinedFile << guestFile.rdbuf() << hostFile.rdbuf();
 ```
 
-`setGuestTime` exists precisely so the two timelines can be aligned. The host applies the guest's time offset, so events from both sides line up when opened in the Perfetto UI.
+`setGuestTime` exists precisely so the two timelines can be aligned. The host applies the guest's time offset,
+so events from both sides line up when opened in the Perfetto UI.
 
 ### 28.8.3 Where trace points live
 
-The graphics stack (gfxstream) is the heaviest user of these trace points. It has its own parallel `gfxstream::base` tracing surface with the same `beginTrace`/`endTrace`/`ScopedTrace` shape, and higher-level `GFXSTREAM_TRACE_EVENT` macros sprinkled through the renderer. For example, `virtio_gpu_frontend.cpp` wraps virtio-gpu command handling in trace events under a stream-renderer category, and `sync_thread.cpp` and `frame_buffer.cpp` add their own. 
+The graphics stack (gfxstream) is the heaviest user of these trace points. It has its own parallel
+`gfxstream::base` tracing surface with the same `beginTrace`/`endTrace`/`ScopedTrace` shape, and higher-level
+`GFXSTREAM_TRACE_EVENT` macros sprinkled through the renderer. For example, `virtio_gpu_frontend.cpp` wraps
+virtio-gpu command handling in trace events under a stream-renderer category, and `sync_thread.cpp` and
+`frame_buffer.cpp` add their own.
 
-When tracing is enabled, these emit events into the host trace. The events use gfxstream's own Perfetto categories (`gfxstream.stream_renderer`, `gfxstream.default`, etc.). They show exactly how long each renderer operation took. (The single `gfx` category from 28.8.1 belongs to the gfxstream::base/`AEMU_SCOPED_TRACE` shim path, not to these `GFXSTREAM_TRACE_EVENT` macros.)
+When tracing is enabled, these emit events into the host trace. The events use gfxstream's own Perfetto
+categories (`gfxstream.stream_renderer`, `gfxstream.default`, etc.). They show exactly how long each renderer
+operation took. (The single `gfx` category from 28.8.1 belongs to the gfxstream::base/`AEMU_SCOPED_TRACE` shim
+path, not to these `GFXSTREAM_TRACE_EVENT` macros.)
 
 ### 28.8.4 The trace data path
 
@@ -652,11 +774,14 @@ flowchart TD
 
 ## 28.9 GPU and Graphics Debugging
 
-Graphics bugs are some of the hardest to diagnose because the work crosses the guest/host boundary into a host GPU driver. The emulator provides three layers of graphics diagnostics: gfxstream's own log levels, Vulkan validation layers, and the `vkdebugenv.sh` helper that wires the layers up.
+Graphics bugs are some of the hardest to diagnose because the work crosses the guest/host boundary into a host
+GPU driver. The emulator provides three layers of graphics diagnostics: gfxstream's own log levels, Vulkan
+validation layers, and the `vkdebugenv.sh` helper that wires the layers up.
 
 ### 28.9.1 The gfxstream host logger
 
-gfxstream has a self-contained logger separate from the `aemu` one, with six levels mirroring the standard set. The level is a simple integer compare in `GfxstreamLog`:
+gfxstream has a self-contained logger separate from the `aemu` one, with six levels mirroring the standard
+set. The level is a simple integer compare in `GfxstreamLog`:
 
 ```cpp
 // Source: hardware/google/gfxstream/common/logging/logging.cpp
@@ -672,9 +797,13 @@ void GfxstreamLog(LogLevel level, const char* file, int line, const char* functi
 }
 ```
 
-Two behaviors are worth noting. First, a `GFXSTREAM_FATAL` log line calls `abort()` after it logs. The Crashpad handler then catches the abort, so a fatal graphics error becomes a minidump just like any other crash. Second, the default formatted line is `[file(line)] message`, giving you the source location of every graphics log.
+Two behaviors are worth noting. First, a `GFXSTREAM_FATAL` log line calls `abort()` after it logs. The
+Crashpad handler then catches the abort, so a fatal graphics error becomes a minidump just like any other
+crash. Second, the default formatted line is `[file(line)] message`, giving you the source location of every
+graphics log.
 
-The level is set from the environment by the render library at startup. `GFXSTREAM_LOG_VERBOSE=1` forces the verbose level; otherwise `GFXSTREAM_LOG_LEVEL` accepts a named level:
+The level is set from the environment by the render library at startup. `GFXSTREAM_LOG_VERBOSE=1` forces the
+verbose level; otherwise `GFXSTREAM_LOG_LEVEL` accepts a named level:
 
 ```cpp
 // Source: hardware/google/gfxstream/host/render_lib_impl.cpp
@@ -691,11 +820,15 @@ if (gfxstream::base::getEnvironmentVariable("GFXSTREAM_LOG_VERBOSE") == "1") {
 }
 ```
 
-The valid names are `error`, `warning`, `info`, `debug`, and `verbose`. There is also a coarser `ANDROID_EMUGL_VERBOSE` variable that the virtio-gpu renderer sets internally when `ANDROID_GFXSTREAM_EGL=1` (EGL-on-EGL rendering mode is enabled).
+The valid names are `error`, `warning`, `info`, `debug`, and `verbose`. There is also a coarser
+`ANDROID_EMUGL_VERBOSE` variable that the virtio-gpu renderer sets internally when `ANDROID_GFXSTREAM_EGL=1`
+(EGL-on-EGL rendering mode is enabled).
 
 ### 28.9.2 Vulkan validation via vkdebugenv
 
-When gfxstream renders through Vulkan on the host, bugs in the command stream often surface only as undefined behavior in the driver. The cure is the Khronos validation layer. The emulator ships a one-line helper that points the Vulkan loader at the bundled layers:
+When gfxstream renders through Vulkan on the host, bugs in the command stream often surface only as undefined
+behavior in the driver. The cure is the Khronos validation layer. The emulator ships a one-line helper that
+points the Vulkan loader at the bundled layers:
 
 ```bash
 # Source: external/qemu/android/vkdebugenv.sh
@@ -708,7 +841,11 @@ VK_LAYER_KHRONOS_validation:\
 VK_LAYER_LUNARG_api_dump
 ```
 
-Two layers are enabled. `VK_LAYER_KHRONOS_validation` checks every Vulkan call against the spec and prints diagnostics when the renderer misuses the API. `VK_LAYER_LUNARG_api_dump` logs every Vulkan call with its arguments. This is the closest thing to a Vulkan-level strace. The bundled layer directory (`testlib64/layers`) also contains a monitor and a screenshot layer. Sourcing this script before launching the emulator turns on full Vulkan validation for the host renderer.
+Two layers are enabled. `VK_LAYER_KHRONOS_validation` checks every Vulkan call against the spec and prints
+diagnostics when the renderer misuses the API. `VK_LAYER_LUNARG_api_dump` logs every Vulkan call with its
+arguments. This is the closest thing to a Vulkan-level strace. The bundled layer directory
+(`testlib64/layers`) also contains a monitor and a screenshot layer. Sourcing this script before launching the
+emulator turns on full Vulkan validation for the host renderer.
 
 ### 28.9.3 Three graphics diagnostic layers
 
@@ -738,12 +875,17 @@ Beyond logs and dumps, several switches let you observe a live emulator without 
 
 The available live-inspection switches include these:
 
-- `-show-kernel`, which surfaces the guest kernel's `dmesg` output on the host console, useful when the guest never reaches userspace
-- `-logcat <tags>`, which pipes the guest logcat (filtered by tag) to the host console so you do not need a separate `adb logcat`
-- `-wait-for-debugger`, which pauses the emulator at launch until a native debugger attaches to the host process
+- `-show-kernel`, which surfaces the guest kernel's `dmesg` output on the host console, useful when the guest
+  never reaches userspace
+- `-logcat <tags>`, which pipes the guest logcat (filtered by tag) to the host console so you do not need a
+  separate `adb logcat`
+- `-wait-for-debugger`, which pauses the emulator at launch until a native debugger attaches to the host
+  process
 - `-shell`, which opens a root shell on the current terminal into the guest
 
-The `-wait-for-debugger` flag is the entry point for debugging the host process itself. The launcher also checks the `ANDROID_EMULATOR_DEBUG` environment variable early, before option parsing. If the variable is set, the launcher enables verbose launcher logs. This is how you debug the launcher's own re-exec logic:
+The `-wait-for-debugger` flag is the entry point for debugging the host process itself. The launcher also
+checks the `ANDROID_EMULATOR_DEBUG` environment variable early, before option parsing. If the variable is set,
+the launcher enables verbose launcher logs. This is how you debug the launcher's own re-exec logic:
 
 ```cpp
 // Source: external/qemu/android/emulator/main-emulator.cpp
@@ -753,35 +895,69 @@ if (debug != NULL && *debug && *debug != '0') {
 }
 ```
 
-To inspect state interactively, the emulator exposes a telnet control console (the `console` verbose tag) and a gRPC control plane (the `grpc` tag). Both are covered in their own chapters. Here it is enough to know one thing. If you turn on `-debug console` or `-debug grpc`, the emulator logs every command the running machine receives. This is the fastest way to see what an automation client is doing to a live VM.
+To inspect state interactively, the emulator exposes a telnet control console (the `console` verbose tag) and
+a gRPC control plane (the `grpc` tag). Both are covered in their own chapters. Here it is enough to know one
+thing. If you turn on `-debug console` or `-debug grpc`, the emulator logs every command the running machine
+receives. This is the fastest way to see what an automation client is doing to a live VM.
 
-The append-only message store ties this back to crash reporting. `crashhandler_append_message` lets any subsystem leave a breadcrumb in the crash buffer during normal operation. So even a live inspection session records context that would be attached if the process later dies. The `Breadcrumb` enum reuses the very same `VERBOSE_TAG_LIST`, so each subsystem has a dedicated breadcrumb stream named after its log tag.
+The append-only message store ties this back to crash reporting. `crashhandler_append_message` lets any
+subsystem leave a breadcrumb in the crash buffer during normal operation. So even a live inspection session
+records context that would be attached if the process later dies. The `Breadcrumb` enum reuses the very same
+`VERBOSE_TAG_LIST`, so each subsystem has a dedicated breadcrumb stream named after its log tag.
 
 ---
 
 ## 28.11 Crash Triage with emu-dev-cli
 
-Everything so far produces artifacts: a minidump in the local database, a report on the collection server, an `ERRLOG` annotation buried inside it. Acting on one of those means the same manual sequence every time. You symbolize the dump, check whether the crash is already filed, then rebuild the session that produced it.
+Everything so far produces artifacts: a minidump in the local database, a report on the collection server, an
+`ERRLOG` annotation buried inside it. Acting on one of those means the same manual sequence every time. You
+symbolize the dump, check whether the crash is already filed, then rebuild the session that produced it.
 
-`emu-dev-cli crash`, a subcommand group of the developer CLI covered in section 27.10, automates that sequence. Five subcommands are registered in `hardware/google/aemu/tools/emu-dev-cli/src/commands/crash/parser.py` (lines 46 to 58): `find-bug`, `file-bug`, `autofix`, `reproduce`, and `analyze`. Every one of them takes a *crash ID* rather than a Buganizer bug number. `parse_crash_id` in `src/commands/crash/utils.py` accepts either the bare id or a crash-server URL. It keeps only the last path component.
+`emu-dev-cli crash`, a subcommand group of the developer CLI covered in section 27.10, automates that
+sequence. Seven subcommands are registered in
+`hardware/google/aemu/tools/emu-dev-cli/src/commands/crash/parser.py`: `list-crashes`, `link-bug`, `find-bug`,
+`file-bug`, `autofix`, `reproduce`, and `analyze`. Every analysis subcommand takes a *crash ID* rather than a
+Buganizer bug number. `parse_crash_id` in `src/commands/crash/utils.py` accepts either the bare id or a
+crash-server URL. It keeps only the last path component.
 
 ### 28.11.1 Symbolizing and deduplicating
 
-`find-bug` does the symbolication first and the search second. It downloads the crash metadata. If `crashreport.txt` is not already present in the per-crash sandbox, it runs CrashAdvisor to process the minidump. This is the same offline symbolization job that section 28.7 describes for `crashreport -d`. Here a tool does the job instead of a person.
+`find-bug` does the symbolication first and the search second. It downloads the crash metadata. If
+`crashreport.txt` is not already present in the per-crash sandbox, it invokes `CrashAdvisorRunner` to process
+the minidump. This is the same offline symbolization job that section 28.7 describes for `crashreport -d`.
+Here a tool does the job instead of a person.
 
-CrashAdvisor itself lives outside the `aemu` tree, at `hardware/generic/goldfish/emulator/crashreport/tool/advisor`, and `run_crashadvisor_bazel` (`src/commands/crash/advisor.py:155`) prefers an already-built binary. If there is none, it falls back to `bazel run` on the `@goldfish//emulator/crashreport/tool/advisor` target.
+CrashAdvisor lives outside the emulator superproject in a separate `emu-main-next` (`@goldfish`) checkout, not
+under `external/qemu/android/emu/crashreport/`. In
+`hardware/google/aemu/tools/emu-dev-cli/src/commands/crash/advisor.py`, `resolve_advisor_launch` prefers an
+already-built `advisor` binary. If there is none, it falls back to `bazel run` on the
+`@goldfish//emulator/crashreport/tool/advisor` target (`ADVISOR_RUN_TARGET`).
 
-The search that follows is two-tiered, and the tiers carry different confidence. A match on the dump's primary signature is reported as `HIGH (Signature Match)`. For a match on just the faulting function name, `extract_top_fault_frame` extracts the name from the symbolized text. The second tier reports this match as `MEDIUM (Top Stack Frame Function)`. It adds the match only when it names an issue the first tier did not already find (`src/commands/crash/find_bug.py:99` to `:140`). 
+The search that follows is multi-tiered, and the tiers carry different confidence. After checking linked
+issues (`EXACT (Linked in go/crash)`), a match on the dump's primary signature is reported as
+`HIGH (Signature Match)`. For a match on just the faulting function name, `extract_top_fault_frame` extracts
+the name from the symbolized text. The next tier reports this match as `MEDIUM (Top Stack Frame Function)`. It
+adds the match only when it names an issue the earlier tiers did not already find
+(`src/commands/crash/find_bug.py`).
 
-That distinction matters because the second tier is a substring query against open issues in the emulator component. It is useful to find a related bug, but not trustworthy enough to auto-file against.
+That distinction matters because the second tier is a substring query against open issues in the emulator
+component. It is useful to find a related bug, but not trustworthy enough to auto-file against.
 
 ### 28.11.2 Reproducing a crash locally under LLDB
 
-The most interesting subcommand is `reproduce`. It reconstructs a crashing session from the annotations that sections 28.3 and 28.4 attached to the dump.
+The most interesting subcommand is `reproduce`. It reconstructs a crashing session from the annotations that
+sections 28.3 and 28.4 attached to the dump.
 
-`extract_reproduce_plan` reads `metadata.json` and pulls out the build id from the product version string. It also pulls out the build target from the reported OS and CPU architecture. The part that makes the reproduction faithful is the original command line, from the `commandline` breadcrumb in `productdata`. This is the same `command_line` annotation that `crashhandler_init` attached at startup. The GPU mode, feature flags, and AVD switches the crashing session ran with therefore come back automatically.
+`extract_reproduce_plan` reads `metadata.json` and pulls out the build id from the product version string. It
+also pulls out the build target from the reported OS and CPU architecture. The part that makes the
+reproduction faithful is the original command line, from the `commandline` breadcrumb in `productdata`. This
+is the same `command_line` annotation that `crashhandler_init` attached at startup. The GPU mode, feature
+flags, and AVD switches the crashing session ran with therefore come back automatically.
 
-It also has to work out *which process* to debug when `--lldb` is passed. The `emulator` binary you launch is a launcher that re-execs the real engine (section 28.2.2), so it is useless to attach to it. The crash happened inside `qemu-system-<arch>`. The plan resolves that name from the crash's architecture and OS and builds the debugger command around it:
+It also has to work out *which process* to debug when `--lldb` is passed. The `emulator` binary you launch is
+a launcher that re-execs the real engine (section 28.2.2), so it is useless to attach to it. The crash
+happened inside `qemu-system-<arch>`. The plan resolves that name from the crash's architecture and OS and
+builds the debugger command around it:
 
 ```python
 # Source: hardware/google/aemu/tools/emu-dev-cli/src/commands/crash/reproduce.py
@@ -791,13 +967,20 @@ if "arm64" in arch or "aarch64" in arch:
 lldb_cmd = ["lldb", "-n", qemu_engine, "--wait-for"] if debugger == "lldb" else None
 ```
 
-`--wait-for` is what makes this work without a race. LLDB waits for a *future* process with that name. So the tool can start the launcher first and let the debugger catch the engine at the moment the launcher spawns it. The launch side puts the emulator in its own process group. This is so that teardown after the debugger exits kills the whole tree and does not orphan the engine:
+`--wait-for` is what makes this work without a race. LLDB waits for a *future* process with that name. So the
+tool can start the launcher first and let the debugger catch the engine at the moment the launcher spawns it.
+The launch side puts the emulator in its own process group. This is so that teardown after the debugger exits
+kills the whole tree and does not orphan the engine:
 
 ```python
 # Source: hardware/google/aemu/tools/emu-dev-cli/src/commands/crash/reproduce.py
 emu_proc = subprocess.Popen(launch_cmd, **popen_kwargs)
 try:
-    subprocess.run(plan["lldb_command"], check=False)
+    ctx.process_runner.run(
+        plan["lldb_command"],
+        check=False,
+        timeout_sec=reproduce_timeout_sec,
+    )
 finally:
     if emu_proc.poll() is None:
         ...
@@ -805,11 +988,14 @@ finally:
         os.killpg(pgid, signal.SIGTERM)
 ```
 
-With `--dry-run` or `--json` the command stops after it builds the plan and prints it. This is the fast way to see the exact build id, engine binary, and flag list that a given crash implies, without a launch.
+With `--dry-run` or `--json` the command stops after it builds the plan and prints it. This is the fast way to
+see the exact build id, engine binary, and flag list that a given crash implies, without a launch.
 
 ### 28.11.3 From root cause to a patch
 
-`autofix` runs CrashAdvisor in `--auto-run` mode to produce an `rca_summary.md`. Then it parses a structured `actionability:` YAML block out of that markdown. It refuses to proceed unless the analysis marked the crash fixable:
+`autofix` runs CrashAdvisor in `--auto-run` mode to produce an `rca_summary.md`. Then it parses a structured
+`actionability:` YAML block out of that markdown. It refuses to proceed unless the analysis marked the crash
+fixable:
 
 ```python
 # Source: hardware/google/aemu/tools/emu-dev-cli/src/commands/crash/autofix.py
@@ -819,15 +1005,22 @@ target_func = action_data.get("target_function", "unknown")
 remediation = action_data.get("remediation_summary", "Refer to rca_summary.md")
 ```
 
-The reported `target_file` is a tree-relative path, so it is resolved against the workspace registered through `emu-dev-cli source-directory` before anything is dispatched. `analyze` is the umbrella command. With no flags it runs `find-bug` for quick deduplication feedback and then starts an interactive root-cause session. It forwards to `file-bug` or `autofix` when those flags are given. 
+The reported `target_file` is a tree-relative path, so it is resolved against the workspace registered through
+`emu-dev-cli source-directory` before anything is dispatched. `analyze` is the umbrella command. With no flags
+it runs `find-bug` for quick deduplication feedback and then starts an interactive root-cause session. It
+forwards to `file-bug` or `autofix` when those flags are given.
 
-One detail there is worth borrowing regardless of the tool. Before it executes the generated `investigation_cmd.sh`, it checks `is_path_secure_user_owned` on both the sandbox directory and the script. It refuses to run anything that is group- or world-writable (`src/commands/crash/analyze.py:74` to `:90`). A script assembled from crash-server data is untrusted input.
+One detail there is worth borrowing regardless of the tool. Before it executes the generated
+`investigation_cmd.sh`, it checks `is_path_secure_user_owned` on both the sandbox directory and the script. It
+refuses to run anything that is group- or world-writable (`src/commands/crash/analyze.py`). A script assembled
+from crash-server data is untrusted input.
 
 ---
 
 ## 28.12 Try It
 
-These commands assume an emulator build with the `emulator` launcher on your `PATH`. They also assume at least one configured AVD.
+These commands assume an emulator build with the `emulator` launcher on your `PATH`. They also assume at least
+one configured AVD.
 
 Enable verbose logging for two specific subsystems and watch the boot:
 
@@ -853,7 +1046,8 @@ Turn on the most verbose gfxstream graphics logging:
 GFXSTREAM_LOG_LEVEL=verbose emulator -avd <your_avd> -gpu host
 ```
 
-First source the bundled helper to run with full Vulkan validation. Run from the emulator build output directory, so the relative `objs/testlib64/layers` path resolves:
+First source the bundled helper to run with full Vulkan validation. Run from the emulator build output
+directory, so the relative `objs/testlib64/layers` path resolves:
 
 ```bash
 source external/qemu/android/vkdebugenv.sh
@@ -869,7 +1063,8 @@ VPERFETTO_COMBINED_FILE=combined.trace \
 emulator -avd <your_avd>
 ```
 
-List and inspect local crash reports with the bundled crash tool. The binary is shipped next to the emulator. Pass `-l` to list and `-d` to symbolize:
+List and inspect local crash reports with the bundled crash tool. The binary is shipped next to the emulator.
+Pass `-l` to list and `-d` to symbolize:
 
 ```bash
 # List minidumps in the local crash database
@@ -889,17 +1084,33 @@ emulator -avd <your_avd> -crash-report-mode disabled
 
 ## Summary
 
-- Logging has two orthogonal axes: a severity floor (`getMinLogLevel`, default `INFO`) and a 64-bit subsystem tag mask (`android_verbose`). A line prints only when both gates open.
-- The `VERBOSE_TAG_LIST` macro in `android/utils/debug.h` is the single source of truth for log categories. It is re-expanded into an enum, a parse table, and a breadcrumb enum, so a new tag updates all three.
-- The `-debug`, `-verbose`, `-debug-time`, and `-log-detailed` flags (and the `ANDROID_DEBUG` env var) are parsed in `cmdline-option.cpp` and `main-emulator.cpp` into the mask and a formatter selection.
-- Crash reporting is out-of-process. A `crashpad_handler` binary started at launch writes minidumps even when the emulator's own address space is corrupt. Uploads stay disabled until consent is granted.
-- Context travels with the dump as Crashpad string annotations — `command_line`, allow-listed `environment_vars`, and an `ERRLOG` stream that captures error/fatal log lines automatically via `CrashpadLogSink`.
-- `crashhandler_die` and `GenerateDumpAndDie` force a minidump at the fault point with a deliberate null dereference. The `HangDetector` and `CrashOnTimeout` convert freezes and slow operations into the same fatal path.
-- Breakpad is retained for offline work: `crashreport -d` uses Breakpad's `MinidumpProcessor` and `dump_syms`-produced symbols to print symbolized stacks plus the annotation bundle as JSON.
-- Perfetto tracing runs through a thin in-process shim with a single-branch fast path when disabled. `VPERFETTO_*` env vars name the host, guest, and combined trace files. The shim concatenates host and guest traces into one timeline.
-- Graphics debugging stacks three layers: gfxstream log levels (`GFXSTREAM_LOG_LEVEL`), Perfetto `gfx` track events, and Vulkan validation layers wired up by `vkdebugenv.sh`.
-- `emu-dev-cli crash` automates triage from a crash ID. `find-bug` symbolizes through CrashAdvisor and searches Buganizer in a high-confidence signature tier plus a lower-confidence faulting-function tier. In contrast, `autofix` acts only on an `actionability:` block that marked the crash fixable.
-- `emu-dev-cli crash reproduce` rebuilds the crashing session from the dump's own annotations: build id, target platform, and the `command_line` breadcrumb. It attaches LLDB with `-n qemu-system-<arch> --wait-for`, which targets the re-exec'd engine rather than the launcher.
+- Logging has two orthogonal axes: a severity floor (`getMinLogLevel`, default `INFO`) and a 64-bit subsystem
+  tag mask (`android_verbose`). A line prints only when both gates open.
+- The `VERBOSE_TAG_LIST` macro in `android/utils/debug.h` is the single source of truth for log categories. It
+  is re-expanded into an enum, a parse table, and a breadcrumb enum, so a new tag updates all three.
+- The `-debug`, `-verbose`, `-debug-time`, and `-log-detailed` flags (and the `ANDROID_DEBUG` env var) are
+  parsed in `cmdline-option.cpp` and `main-emulator.cpp` into the mask and a formatter selection.
+- Crash reporting is out-of-process. A `crashpad_handler` binary started at launch writes minidumps even when
+  the emulator's own address space is corrupt. Uploads stay disabled until consent is granted.
+- Context travels with the dump as Crashpad string annotations — `command_line`, allow-listed
+  `environment_vars`, and an `ERRLOG` stream that captures error/fatal log lines automatically via
+  `CrashpadLogSink`.
+- `crashhandler_die` and `GenerateDumpAndDie` force a minidump at the fault point with a deliberate null
+  dereference. The `HangDetector` and `CrashOnTimeout` convert freezes and slow operations into the same fatal
+  path.
+- Breakpad is retained for offline work: `crashreport -d` uses Breakpad's `MinidumpProcessor` and
+  `dump_syms`-produced symbols to print symbolized stacks plus the annotation bundle as JSON.
+- Perfetto tracing runs through a thin in-process shim with a single-branch fast path when disabled.
+  `VPERFETTO_*` env vars name the host, guest, and combined trace files. The shim concatenates host and guest
+  traces into one timeline.
+- Graphics debugging stacks three layers: gfxstream log levels (`GFXSTREAM_LOG_LEVEL`), Perfetto `gfx` track
+  events, and Vulkan validation layers wired up by `vkdebugenv.sh`.
+- `emu-dev-cli crash` automates triage from a crash ID. `find-bug` symbolizes through CrashAdvisor and
+  searches Buganizer in a high-confidence signature tier plus a lower-confidence faulting-function tier. In
+  contrast, `autofix` acts only on an `actionability:` block that marked the crash fixable.
+- `emu-dev-cli crash reproduce` rebuilds the crashing session from the dump's own annotations: build id,
+  target platform, and the `command_line` breadcrumb. It attaches LLDB with
+  `-n qemu-system-<arch> --wait-for`, which targets the re-exec'd engine rather than the launcher.
 
 ### Key Source Files
 

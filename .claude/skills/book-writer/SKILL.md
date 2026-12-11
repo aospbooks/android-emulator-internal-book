@@ -115,7 +115,7 @@ a host hypervisor, falling back to TCG binary translation only when none is...
 
 ## Content Guidelines
 
-**Reference real source code.** Every architectural claim should point to a specific file and line — this is what makes the book valuable beyond a generic overview.
+**Reference real source code.** Every architectural claim should point to a specific file path and symbol name (omit line numbers and LOC counts) — this is what makes the book valuable beyond a generic overview.
 
 ```cpp
 // Source: external/qemu/android/android-emu/android/console.cpp
@@ -218,4 +218,4 @@ Services are started in four phases:
 | `subgraph HS["Home Screen"]` | `subgraph Home Screen` | Multi-word subgraph names need explicit IDs |
 | `<br/>` in stateDiagram/sequenceDiagram labels | `\n` in stateDiagram/sequenceDiagram labels | `\n` renders literally in those contexts (silently); flowchart labels are the exception |
 | `{placeholder}` in flowchart labels | `<placeholder>` in flowchart labels | SVG renderer strips angle-bracket placeholders as HTML tags — text vanishes silently |
-| Source path + line number | "The framework does X" | Unverifiable claims undermine the book |
+| Source path + symbol name | "The framework does X" | Unverifiable claims undermine the book |
